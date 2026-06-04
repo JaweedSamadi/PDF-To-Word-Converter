@@ -1,0 +1,24 @@
+PDF To Word - UI Backend Fix Release
+====================================
+
+Fixed in this version:
+1. Conversion Settings now bind to real ViewModel properties.
+2. OCR language selection is mapped correctly:
+   - English (en) sends PaddleOCR 'en' and Tesseract 'eng'
+   - Dari/Pashto/Arabic sends PaddleOCR 'arabic' and Tesseract 'fas' fallback
+3. Auto-detect no longer secretly sends Arabic when the UI shows English.
+4. Smart detection now skips OCR/PaddleOCR when the PDF already has selectable text.
+5. Preserve layout and Hybrid visual layer now affect Word export.
+6. Use local PaddleOCR layout backend toggle now controls backend selection.
+7. Reader Preview/Fit exists in normal and fullscreen preview.
+8. Thumbnail click remains connected to SelectPreviewPageCommand.
+9. Save As PDF continues to copy the real original PDF instead of creating a blank page.
+10. PaddleOCR helper script has fallback from Arabic to English if the installed PaddleOCR build lacks Arabic.
+
+Recommended demo settings:
+- Mode: Hybrid Visual + Text OR Local AI Layout (PaddleOCR)
+- Language: English (en) for English PDFs
+- Enable Preserve layout
+- Enable Hybrid visual layer
+- Enable Smart detection
+- Enable local PaddleOCR only when working with scanned/image PDFs

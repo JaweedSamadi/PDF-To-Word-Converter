@@ -1,0 +1,7 @@
+Result Preview update
+- Convert tab no longer shows raw OCR text as the main result.
+- The marked area now shows the final rendered PDF/page preview.
+- Added Save PDF button next to Save Word.
+- Added Fit/Zoom controls to the Convert result preview.
+- Added Full Screen Preview button in the result viewer.
+- Save PDF still saves a real copy of the original PDF, not a blank/generated page.

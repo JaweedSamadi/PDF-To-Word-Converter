@@ -1,0 +1,13 @@
+# Copy this file to appsettings.txt if the app needs local machine settings.
+# Do not commit appsettings.txt because it may contain personal Windows paths.
+
+DefaultConversionProfile=AutoDetect
+DefaultConversionMode=DariPashtoEditableOcr
+OcrLanguage=fas+pus+eng
+Dpi=300
+ForceRtl=True
+PreservePageBreaks=True
+DigitMode=Preserve
+TessdataPath=C:\Program Files\Tesseract-OCR\tessdata
+OutputFolder=
+Theme=Light
