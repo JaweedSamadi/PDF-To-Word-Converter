@@ -1,0 +1,17 @@
+Final no-iTextSharp build
+
+Changes:
+- Removed iTextSharp NuGet reference completely.
+- Replaced PDF split/merge implementation with PDFsharp.
+- Kept Pdfium/Ghostscript-based preview workflow and safe-path copying for Dari/Pashto/Arabic filenames.
+- Kept PaddleOCR local AI workflow.
+- Kept OpenXML Word export with Hybrid image embed and RTL/Tahoma handling.
+- Save As PDF still uses exact byte copy of the original PDF.
+
+NuGet packages now used:
+- DocumentFormat.OpenXml
+- Tesseract
+- Ghostscript.NET
+- PDFsharp
+
+If Visual Studio shows old iTextSharp errors, delete bin/obj and restore NuGet packages again.
