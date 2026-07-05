@@ -16,7 +16,6 @@ namespace PdfToWordConverter.Services
     {
         private readonly string _tessDataPath;
 
-        // Arabic is intentionally not used. Thesis target languages: Dari/Persian + Pashto + English.
         public string Language { get; set; } = "fas+pus+eng";
 
         public OcrService(string tessDataPath = @"C:\Program Files\Tesseract-OCR\tessdata")
@@ -30,15 +29,14 @@ namespace PdfToWordConverter.Services
         {
             lang = string.IsNullOrWhiteSpace(lang) ? Language : lang;
             var missing = new List<string>();
-            foreach (var code in lang.Split(new[] { '+' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()))
+            foreach (var code in OcrLanguageMapper.SplitTesseractCodes(lang))
             {
                 var trained = Path.Combine(_tessDataPath, code + ".traineddata");
                 if (!File.Exists(trained)) missing.Add(code + ".traineddata");
             }
 
             if (missing.Count > 0)
-                throw new OcrException("Missing OCR language data: " + string.Join(", ", missing) +
-                    ". Install fas.traineddata and pus.traineddata in: " + _tessDataPath,
+                throw new OcrException(OcrLanguageMapper.DescribeMissingTessdata(missing, _tessDataPath),
                     -1, lang, null);
         }
 
@@ -49,7 +47,10 @@ namespace PdfToWordConverter.Services
                 string text = ExtractFromBitmap(sample, "fas+pus+eng");
                 return ClassifyLanguage(text);
             }
-            catch { return "fas+pus+eng"; }
+            catch
+            {
+                return "fas+pus+eng";
+            }
         }
 
         public string ExtractFromBitmap(Bitmap bmp, string lang = null)
@@ -66,26 +67,7 @@ namespace PdfToWordConverter.Services
             try
             {
                 using (var engine = new TesseractEngine(_tessDataPath, lang, EngineMode.Default))
-                using (var pix = BitmapToPix(bmp))
-                using (var page = engine.Process(pix, PageSegMode.Auto))
-                {
-                    string text = NormalizeOcrText(page.GetText() ?? string.Empty);
-                    float confidence = 0;
-                    try { confidence = page.GetMeanConfidence() * 100f; }
-                    catch { confidence = 0; }
-
-                    var result = new OcrPageResult
-                    {
-                        PageNumber = pageNumber,
-                        Text = text,
-                        Confidence = confidence,
-                        LanguageUsed = lang,
-                        IsRtl = ContainsRtl(text)
-                    };
-                    if (confidence > 0 && confidence < 55)
-                        result.Warnings.Add("Low OCR confidence on page " + pageNumber + ": " + confidence.ToString("F0") + "%");
-                    return result;
-                }
+                    return ExtractPageFromBitmap(engine, bmp, pageNumber, lang);
             }
             catch (OcrException) { throw; }
             catch (Exception ex)
@@ -118,22 +100,15 @@ namespace PdfToWordConverter.Services
                 for (int i = 0; i < total; i++)
                 {
                     ct.ThrowIfCancellationRequested();
-                    sb.AppendLine("--- Page " + (i + 1) + " ---");
-                    try
-                    {
-                        string text = ExtractFromBitmap(pages[i], lang);
-                        if (!string.IsNullOrWhiteSpace(text))
-                            sb.AppendLine(text.Trim());
-                        else
-                            sb.AppendLine();
-                    }
-                    catch (OcrException ex)
-                    {
-                        LoggingService.Error("OCR page " + (i + 1), ex);
-                        sb.AppendLine("[OCR failed on this page]");
-                    }
+                    int pageNumber = i + 1;
+                    sb.AppendLine("--- Page " + pageNumber + " ---");
+                    var result = ExtractPageFromBitmap(pages[i], pageNumber, lang);
+                    if (!string.IsNullOrWhiteSpace(result.Text))
+                        sb.AppendLine(result.Text.Trim());
+                    else
+                        sb.AppendLine();
                     sb.AppendLine();
-                    progress?.Report((i + 1) * 100 / total);
+                    progress?.Report(pageNumber * 100 / total);
                 }
                 return sb.ToString();
             }, ct);
@@ -165,29 +140,89 @@ namespace PdfToWordConverter.Services
                     ct.ThrowIfCancellationRequested();
                     int pageNumber = i + 1;
                     status?.Report("OCR page " + pageNumber + " of " + total + " using " + lang + "...");
-                    try
-                    {
-                        var result = ExtractPageFromBitmap(pages[i], pageNumber, lang);
-                        results.Add(result);
-                        LoggingService.Info("OCR confidence page " + pageNumber + ": " + result.Confidence.ToString("F0") + "%");
-                    }
-                    catch (OcrException ex)
-                    {
-                        LoggingService.Error("OCR page " + pageNumber, ex);
-                        results.Add(new OcrPageResult
-                        {
-                            PageNumber = pageNumber,
-                            Text = "[OCR failed on this page]",
-                            Confidence = 0,
-                            LanguageUsed = lang,
-                            IsRtl = false,
-                            Warnings = new List<string> { "OCR failed on page " + pageNumber }
-                        });
-                    }
+                    var result = ExtractPageFromBitmap(pages[i], pageNumber, lang);
+                    results.Add(result);
+                    LoggingService.Info("OCR confidence page " + pageNumber + ": " + result.Confidence.ToString("F0") + "%");
                     progress?.Report(pageNumber * 100 / total);
                 }
                 return (IList<OcrPageResult>)results;
             }, ct);
+        }
+
+        public async Task<IList<OcrPageResult>> ExtractPdfPageResultsAsync(
+            PdfService pdf,
+            string pdfPath,
+            int pageCount,
+            int dpi,
+            string language,
+            IProgress<int> progress = null,
+            IProgress<string> status = null,
+            CancellationToken ct = default(CancellationToken))
+        {
+            if (pdf == null) throw new ArgumentNullException(nameof(pdf));
+            if (string.IsNullOrWhiteSpace(pdfPath)) throw new ArgumentNullException(nameof(pdfPath));
+
+            string lang = string.IsNullOrWhiteSpace(language) ? Language : language;
+            ValidateTessdataLanguages(lang);
+
+            var results = new List<OcrPageResult>();
+            int total = Math.Max(1, pageCount);
+
+            using (var engine = new TesseractEngine(_tessDataPath, lang, EngineMode.Default))
+            {
+                for (int pageNumber = 1; pageNumber <= pageCount; pageNumber++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    status?.Report("OCR page " + pageNumber + " of " + pageCount + " using " + lang + "...");
+
+                    using (var bitmap = await pdf.RenderPageToImageAsync(pdfPath, pageNumber, dpi, ct).ConfigureAwait(false))
+                    {
+                        var pageResult = await Task.Run(
+                            () => ExtractPageFromBitmap(engine, bitmap, pageNumber, lang),
+                            ct).ConfigureAwait(false);
+                        results.Add(pageResult);
+                        LoggingService.Info("OCR confidence page " + pageNumber + ": " + pageResult.Confidence.ToString("F0") + "%");
+                    }
+
+                    progress?.Report(pageNumber * 100 / total);
+                }
+            }
+
+            return results;
+        }
+
+        private static OcrPageResult ExtractPageFromBitmap(TesseractEngine engine, Bitmap bmp, int pageNumber, string lang)
+        {
+            if (engine == null) throw new ArgumentNullException(nameof(engine));
+            if (bmp == null) throw new ArgumentNullException(nameof(bmp));
+
+            try
+            {
+                using (var pix = BitmapToPix(bmp))
+                using (var page = engine.Process(pix, PageSegMode.Auto))
+                {
+                    string text = NormalizeOcrText(page.GetText() ?? string.Empty, ResolveRtlLanguageForOcr(lang));
+                    float confidence = 0;
+                    try { confidence = page.GetMeanConfidence() * 100f; }
+                    catch { confidence = 0; }
+
+                    var result = new OcrPageResult
+                    {
+                        PageNumber = pageNumber,
+                        Text = text,
+                        Confidence = confidence,
+                        LanguageUsed = lang,
+                        IsRtl = RtlTextService.ContainsRtl(text)
+                    };
+                    if (confidence > 0 && confidence < 55)
+                        result.Warnings.Add("Low OCR confidence on page " + pageNumber + ": " + confidence.ToString("F0") + "%");
+                    return result;
+                }
+            }
+            catch (Exception ex)
+            {
+                throw new OcrException("OCR failed on page " + pageNumber + " [" + lang + "]: " + ex.Message, pageNumber, lang, ex);
+            }
         }
 
         private static Pix BitmapToPix(Bitmap bmp)
@@ -202,39 +237,33 @@ namespace PdfToWordConverter.Services
         private static string ClassifyLanguage(string text)
         {
             if (string.IsNullOrEmpty(text)) return "fas+pus+eng";
-            int pashto = 0, rtl = 0, lat = 0;
+            int pashto = 0;
+            int rtl = 0;
+            int lat = 0;
             foreach (char c in text)
             {
                 if ("ټډړږښګڼڅځ".IndexOf(c) >= 0) pashto += 3;
-                if ((c >= '\u0600' && c <= '\u06FF') || (c >= '\u0750' && c <= '\u077F') ||
-                    (c >= '\uFB50' && c <= '\uFDFF') || (c >= '\uFE70' && c <= '\uFEFF')) rtl++;
+                if (RtlTextService.IsRtlChar(c)) rtl++;
                 else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) lat++;
             }
             if (pashto > 4) return "pus+fas+eng";
             return rtl >= lat ? "fas+pus+eng" : "eng";
         }
 
-        private static bool ContainsRtl(string text)
+        private static RtlLanguage ResolveRtlLanguageForOcr(string lang)
         {
-            if (string.IsNullOrEmpty(text)) return false;
-            foreach (char c in text)
-            {
-                if ((c >= '\u0600' && c <= '\u06FF') ||
-                    (c >= '\u0750' && c <= '\u077F') ||
-                    (c >= '\u08A0' && c <= '\u08FF') ||
-                    (c >= '\uFB50' && c <= '\uFDFF') ||
-                    (c >= '\uFE70' && c <= '\uFEFF'))
-                    return true;
-            }
-            return false;
+            string normalized = (lang ?? "").ToLowerInvariant();
+            if (normalized.Contains("ara") && !normalized.Contains("fas") && !normalized.Contains("pus"))
+                return RtlLanguage.Arabic;
+            if (normalized.Contains("pus")) return RtlLanguage.Pashto;
+            if (normalized.Contains("fas")) return RtlLanguage.PersianDari;
+            return RtlLanguage.Auto;
         }
 
-        private static string NormalizeOcrText(string text)
+        private static string NormalizeOcrText(string text, RtlLanguage language)
         {
             if (string.IsNullOrEmpty(text)) return text;
-            return text
-                .Replace('\u064A', '\u06CC') // Arabic Yeh -> Persian Yeh
-                .Replace('\u0643', '\u06A9') // Arabic Kaf -> Persian Keheh
+            return RtlTextService.FixCommonOcrMistakes(text, language)
                 .Replace('\u00A0', ' ');
         }
     }

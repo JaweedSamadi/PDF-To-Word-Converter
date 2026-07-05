@@ -1,172 +1,149 @@
 # PDF To Word Studio
 
-A WPF desktop application for converting PDF files to Word documents, with special focus on **editable Dari/Persian and Pashto RTL text**.
+PDF To Word Studio is a focused Windows WPF thesis project for **readable, editable RTL PDF-to-DOCX conversion**. It is specialized for Dari, Persian, Pashto, Arabic, and mixed English/RTL documents.
 
-This project is designed as a bachelor thesis project and includes PDF preview, OCR, Word export, split/merge tools, and optional local AI layout analysis.
+It does **not** claim to beat Microsoft Word for every PDF or to recreate every layout perfectly. The defensible goal is narrower:
+
+- keep Dari/Persian/Pashto/Arabic text readable in logical Unicode order
+- preserve English terms such as `AI`, `OCR`, `PDF`, `Word`, and `Machine Learning` inside RTL paragraphs
+- use correct OCR language mapping for `fas`, `pus`, `ara`, and `eng`
+- produce valid editable DOCX files
+- stop with a clear error instead of silently saving likely reversed RTL text
+
+When layout and readability conflict, readability wins.
 
 ## Main Features
 
-- PDF reader and page preview
-- PDF to editable Word conversion
-- Dari/Persian OCR support using `fas.traineddata`
-- Pashto OCR support using `pus.traineddata`
-- English technical word support using `eng.traineddata`
-- RTL DOCX export with right-aligned paragraphs
-- Split PDF
-- Merge PDF
-- OCR confidence and progress logs
-- Optional PaddleOCR layout workflow
-- Exact visual Word fallback mode
-
-## Recommended Thesis Workflow
-
-For Dari/Pashto documents, use:
-
-```text
-Conversion Mode: Dari/Pashto Editable OCR
-OCR Language: fas+pus+eng
-DPI: 300
-Force RTL: Enabled
-Preserve Page Breaks: Enabled
-```
-
-This mode creates **editable Word text** instead of image-only Word pages.
-
-## Supported Languages
-
-Main OCR workflow:
-
-| Language | Tesseract code |
-|---|---|
-| Dari / Persian | `fas` |
-| Pashto | `pus` |
-| English | `eng` |
-
-Recommended combined language code:
-
-```text
-fas+pus+eng
-```
+- Editable Text mode for searchable PDFs
+- OCR Editable mode for scanned PDFs
+- Dari/Pashto OCR profile using Persian/Dari, Pashto, and English language data
+- Arabic OCR profile when `ara.traineddata` is installed
+- RTL-aware DOCX export with paragraph bidi, right alignment, RTL run properties, and complex-script fonts
+- English term preservation inside mixed RTL/LTR paragraphs
+- Atomic Word save flow: write temp DOCX, validate it, then replace the final file
+- Reversed RTL text detection for known failure patterns such as `شزومآ رد یعونصم شوه تیمها`
+- Optional Visual Reference output for non-editable page-image reference
+- Optional experimental PaddleOCR/PyMuPDF layout analysis
+- PDF preview, split, and merge tools
+- Quality comparison script for Microsoft Word output vs this app output
 
 ## Requirements
 
-- Windows 10/11
+- Windows 10/11 x64
 - Visual Studio 2022
 - .NET Framework 4.8 Developer Pack
 - Tesseract OCR 5.x
-- Tesseract language data:
-  - `fas.traineddata`
-  - `pus.traineddata`
-  - `eng.traineddata`
-- Python 3.10 x64 only if you want to use optional PaddleOCR/local AI layout mode
+- NuGet package restore access
+- Optional: Python 3.10 x64 for experimental PaddleOCR layout mode
 
-## OCR Setup
+The app targets x64 because Pdfium native assets are x64.
 
-Install Tesseract OCR and make sure these files exist in the `tessdata` folder:
+## OCR Language Data
 
-```text
-fas.traineddata
-pus.traineddata
-eng.traineddata
-```
-
-Typical path:
+Install the required `.traineddata` files in the configured tessdata folder, usually:
 
 ```text
 C:\Program Files\Tesseract-OCR\tessdata
 ```
 
-If the app shows a missing language-data error, download the required `.traineddata` file and place it in the tessdata folder.
+| Language | Tesseract code | File |
+|---|---|---|
+| English | `eng` | `eng.traineddata` |
+| Dari / Persian | `fas` | `fas.traineddata` |
+| Pashto | `pus` | `pus.traineddata` |
+| Arabic | `ara` | `ara.traineddata` |
 
-## Optional Local AI Setup
+If a selected OCR language file is missing, conversion stops before OCR and no DOCX is produced.
 
-Run once:
+## Conversion Modes
+
+- **Smart Editable**: uses native text for searchable PDFs and OCR only when the PDF is scanned.
+- **Editable Text**: extracts selectable PDF text only. It does not OCR by default.
+- **OCR Editable**: runs OCR page by page and exports readable editable text.
+- **Dari/Pashto OCR**: OCR Editable mode optimized for Afghan RTL documents using `fas+pus+eng`.
+- **Reference + Text**: optional visual page reference plus editable text.
+- **Experimental Layout**: optional PaddleOCR/PyMuPDF layout reconstruction. Use only when readable text mode is not enough.
+- **Visual Reference**: rendered page images only. This is not editable and is not the main thesis solution.
+
+## Quality Comparison
+
+To compare Microsoft Word conversion against this app:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\evaluate_quality.ps1 `
+  -OriginalPdf "input.pdf" `
+  -MicrosoftWordDocx "word-output.docx" `
+  -AppDocx "app-output.docx" `
+  -OutputReport "quality-report.md"
+```
+
+The report measures:
+
+- likely reversed RTL line count
+- unreadable line count
+- English term preservation
+- RTL paragraph readability
+
+It does not measure pixel-perfect visual layout.
+
+## How To Run
+
+```powershell
+dotnet build PdfToWordConverter.sln
+powershell -ExecutionPolicy Bypass -File tools\verify_acceptance.ps1
+dotnet run --project Tests\PdfToWordConverter.Tests\PdfToWordConverter.Tests.csproj
+```
+
+## Settings
+
+Use `appsettings.example.txt` as a template. Real user settings are saved to:
+
+```text
+%LOCALAPPDATA%\PDF To Word Studio\appsettings.txt
+```
+
+Logs are saved to:
+
+```text
+%LOCALAPPDATA%\PDF To Word Studio\log.txt
+```
+
+## Optional PaddleOCR
+
+PaddleOCR layout mode is experimental and optional. The main thesis path is Editable Text or OCR Editable.
+
+Run:
 
 ```bat
 INSTALL_PADDLEOCR_LOCAL.bat
 ```
 
-This installs the optional Python dependencies for PaddleOCR layout analysis.
-
-## How to Run
-
-1. Clone or download this repository.
-2. Open `PdfToWordConverter.sln` in Visual Studio 2022.
-3. Restore NuGet packages.
-4. Build the solution.
-5. Press `F5` to run.
-
-## Main Conversion Modes
-
-- **Dari/Pashto Editable OCR**: recommended for editable Dari/Pashto Word output.
-- **Direct Text Extraction**: fast mode for selectable/simple PDFs.
-- **OCR Text Only**: OCR text with simpler layout.
-- **Exact PDF Layout**: visual fallback; best appearance but not editable.
-- **Smart Convert**: automatic fallback workflow.
-
-## Keyboard Shortcuts
-
-- `Ctrl + O`: Open PDF
-- `Ctrl + E`: Convert
-- `Ctrl + S`: Save Word
-- `Esc`: Cancel current operation
+Paddle language mapping uses `en` for English and `arabic` for Arabic-script documents when the installed PaddleOCR build supports it.
 
 ## Troubleshooting
 
-### NuGet restore fails
-
-Check that Visual Studio can access:
-
-```text
-https://api.nuget.org/v3/index.json
-```
-
-If it cannot, try a different network, VPN, DNS, or clear NuGet cache.
-
-### Tesseract OCR fails
-
-Check the tessdata path in the app settings and verify that these files exist:
-
-```text
-fas.traineddata
-pus.traineddata
-eng.traineddata
-```
-
-### Preview fails
-
-Restore NuGet packages and rebuild the solution. Delete `bin` and `obj` folders if old build artifacts cause problems.
-
-### Output is image-only
-
-Use **Dari/Pashto Editable OCR** when editable text is required. **Exact PDF Layout** is only a visual fallback.
+- **Missing OCR language data**: install the named `.traineddata` files and confirm the tessdata path.
+- **Searchable PDF extracts reversed RTL text**: use OCR Editable mode with the correct language data. The app should stop instead of silently saving reversed text.
+- **Unreadable scanned output**: check scan quality, DPI, and selected OCR profile.
+- **Output is image-only**: Visual Reference intentionally creates non-editable page images. Use Editable Text or OCR Editable for editable text.
+- **Unsupported, encrypted, or corrupt PDF**: the app should show a clear PDF error and stop conversion.
+- **PaddleOCR unavailable**: use Editable Text or OCR Editable.
+- **PaddleOCR error mentioning `np.sctypes` or NumPy 2.0**: run `INSTALL_PADDLEOCR_LOCAL.bat` again, or run `python -m pip install --force-reinstall "numpy>=1.26.0,<2.0"`.
 
 ## Project Structure
 
 ```text
-Core/        Shared core exceptions and helpers
+Core/        Shared exceptions
 Helpers/     WPF converters, commands, base ViewModel
 Models/      Data models
 Services/    PDF, OCR, Word export, settings, logging services
 ViewModels/  Main MVVM logic
 Views/       WPF windows and XAML UI
-docs/        Testing notes and archived documentation
-tools/       Optional PaddleOCR helper scripts
+Tests/       Focused executable checks
+docs/        Testing and GitHub notes
+tools/       Verification, comparison, and optional PaddleOCR helper scripts
 ```
 
-## Notes for GitHub
+## GitHub Notes
 
-This repository intentionally excludes build output and local machine files:
-
-- `bin/`
-- `obj/`
-- `.vs/`
-- `packages/`
-- `appsettings.txt`
-- generated `.docx`, `.pdf`, `.zip`, `.rar`, `.7z` files
-
-Use `appsettings.example.txt` as a template for local settings.
-
-## License
-
-Educational use only.
+Do not commit local `appsettings.txt`, OCR data files, generated conversions, build output, or Python cache files.

@@ -20,6 +20,7 @@ namespace PdfToWordConverter.Services
         {
             return Task.Run(() =>
             {
+                string tempPath = null;
                 try
                 {
                     if (string.IsNullOrWhiteSpace(inputPath) || !File.Exists(inputPath))
@@ -37,7 +38,7 @@ namespace PdfToWordConverter.Services
                     if (string.Equals(sourceFull, targetFull, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException("Choose a different output file. The original PDF cannot be overwritten from Reader Save As.");
 
-                    string tempPath = targetFull + ".tmp";
+                    tempPath = CreateTempSibling(targetFull, ".pdf");
                     if (File.Exists(tempPath))
                         File.Delete(tempPath);
 
@@ -63,10 +64,8 @@ namespace PdfToWordConverter.Services
                         output.Flush(true);
                     }
 
-                    if (File.Exists(targetFull))
-                        File.Delete(targetFull);
-
-                    File.Move(tempPath, targetFull);
+                    CommitFile(tempPath, targetFull);
+                    tempPath = null;
                     progress?.Report(100);
                 }
                 catch (OperationCanceledException) { throw; }
@@ -75,6 +74,10 @@ namespace PdfToWordConverter.Services
                 {
                     throw new PdfProcessingException("Failed to save PDF copy: " + ex.Message, inputPath, -1, ex);
                 }
+                finally
+                {
+                    TryDeleteFile(tempPath);
+                }
             }, ct);
         }
 
@@ -82,6 +85,7 @@ namespace PdfToWordConverter.Services
         {
             return Task.Run(() =>
             {
+                string tempPath = null;
                 try
                 {
                     if (string.IsNullOrWhiteSpace(inputPath) || !File.Exists(inputPath))
@@ -95,6 +99,7 @@ namespace PdfToWordConverter.Services
                         throw new ArgumentException("No pages selected.");
 
                     EnsureDir(outputPath);
+                    tempPath = CreateTempSibling(outputPath, ".pdf");
 
                     using (var source = PdfReader.Open(inputPath, PdfDocumentOpenMode.Import))
                     using (var output = new PdfDocument())
@@ -109,14 +114,20 @@ namespace PdfToWordConverter.Services
                             output.AddPage(source.Pages[pageNumber - 1]);
                         }
 
-                        output.Save(outputPath);
+                        output.Save(tempPath);
                     }
+                    CommitFile(tempPath, outputPath);
+                    tempPath = null;
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (PdfProcessingException) { throw; }
                 catch (Exception ex)
                 {
                     throw new PdfProcessingException("Failed to split PDF: " + ex.Message, inputPath, -1, ex);
+                }
+                finally
+                {
+                    TryDeleteFile(tempPath);
                 }
             }, ct);
         }
@@ -147,13 +158,23 @@ namespace PdfToWordConverter.Services
                             int end = Math.Min(total, start + pagesPerFile - 1);
                             string name = Path.GetFileNameWithoutExtension(inputPath) + "_part_" + part.ToString("00") + ".pdf";
                             string partOutputPath = Path.Combine(outputFolder, name);
+                            string tempPartPath = CreateTempSibling(partOutputPath, ".pdf");
 
-                            using (var output = new PdfDocument())
+                            try
                             {
-                                for (int page = start; page <= end; page++)
-                                    output.AddPage(source.Pages[page - 1]);
+                                using (var output = new PdfDocument())
+                                {
+                                    for (int page = start; page <= end; page++)
+                                        output.AddPage(source.Pages[page - 1]);
 
-                                output.Save(partOutputPath);
+                                    output.Save(tempPartPath);
+                                }
+                                CommitFile(tempPartPath, partOutputPath);
+                                tempPartPath = null;
+                            }
+                            finally
+                            {
+                                TryDeleteFile(tempPartPath);
                             }
 
                             part++;
@@ -174,16 +195,21 @@ namespace PdfToWordConverter.Services
         {
             return Task.Run(() =>
             {
+                string tempPath = null;
                 try
                 {
-                    var files = inputFiles == null
-                        ? new List<string>()
-                        : inputFiles.Where(File.Exists).ToList();
+                    var requested = inputFiles == null ? new List<string>() : inputFiles.Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+                    var missing = requested.Where(x => !File.Exists(x)).ToList();
+                    if (missing.Count > 0)
+                        throw new FileNotFoundException("One or more selected PDF files are missing: " + string.Join(", ", missing));
+
+                    var files = requested.ToList();
 
                     if (files.Count < 2)
                         throw new ArgumentException("Select at least two PDF files to merge.");
 
                     EnsureDir(outputPath);
+                    tempPath = CreateTempSibling(outputPath, ".pdf");
 
                     using (var output = new PdfDocument())
                     {
@@ -203,14 +229,20 @@ namespace PdfToWordConverter.Services
                             progress?.Report(done * 100 / files.Count);
                         }
 
-                        output.Save(outputPath);
+                        output.Save(tempPath);
                     }
+                    CommitFile(tempPath, outputPath);
+                    tempPath = null;
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (PdfProcessingException) { throw; }
                 catch (Exception ex)
                 {
                     throw new PdfProcessingException("Failed to merge PDFs: " + ex.Message, null, -1, ex);
+                }
+                finally
+                {
+                    TryDeleteFile(tempPath);
                 }
             }, ct);
         }
@@ -239,8 +271,10 @@ namespace PdfToWordConverter.Services
                     if (parts.Length != 2)
                         throw new ArgumentException("Invalid page range: " + token);
 
-                    int a = int.Parse(parts[0]);
-                    int b = int.Parse(parts[1]);
+                    int a;
+                    int b;
+                    if (!int.TryParse(parts[0].Trim(), out a) || !int.TryParse(parts[1].Trim(), out b))
+                        throw new ArgumentException("Invalid page range: " + token);
 
                     if (a > b)
                     {
@@ -254,7 +288,10 @@ namespace PdfToWordConverter.Services
                 }
                 else
                 {
-                    AddPage(result, int.Parse(token), maxPage);
+                    int page;
+                    if (!int.TryParse(token, out page))
+                        throw new ArgumentException("Invalid page number: " + token);
+                    AddPage(result, page, maxPage);
                 }
             }
 
@@ -275,6 +312,48 @@ namespace PdfToWordConverter.Services
 
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                 Directory.CreateDirectory(dir);
+        }
+
+        private static string CreateTempSibling(string targetPath, string extension)
+        {
+            string dir = Path.GetDirectoryName(Path.GetFullPath(targetPath));
+            string name = Path.GetFileNameWithoutExtension(targetPath);
+            return Path.Combine(dir, name + "." + Guid.NewGuid().ToString("N") + ".tmp" + extension);
+        }
+
+        private static void CommitFile(string tempPath, string targetPath)
+        {
+            if (string.IsNullOrWhiteSpace(tempPath) || !File.Exists(tempPath))
+                throw new IOException("Temporary PDF output was not created.");
+
+            if (File.Exists(targetPath))
+            {
+                try
+                {
+                    File.Replace(tempPath, targetPath, null);
+                    return;
+                }
+                catch
+                {
+                    File.Delete(targetPath);
+                }
+            }
+
+            File.Move(tempPath, targetPath);
+        }
+
+        private static void TryDeleteFile(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            try
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            catch (Exception ex)
+            {
+                LoggingService.Warning("Could not delete temporary PDF file: " + ex.Message);
+            }
         }
     }
 }

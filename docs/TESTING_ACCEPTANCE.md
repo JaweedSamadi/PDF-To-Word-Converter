@@ -1,58 +1,107 @@
 # Testing and Acceptance Checklist
 
-This checklist covers the Dari/Pashto editable OCR requirement for the PDF To Word Converter app.
+This project is accepted only for a narrow thesis-grade goal: readable editable DOCX output for Dari, Persian, Pashto, Arabic, and mixed English/RTL PDFs. It is not accepted as a universal replacement for Microsoft Word conversion.
 
-## Static Verification
+## Automated Verification
 
-Run from the repository root:
+From the repository root:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\verify_acceptance.ps1
 ```
 
-Expected result:
-- The solution builds for .NET Framework 4.8.
-- The default conversion mode is `Dari/Pashto Editable OCR`.
-- The main OCR path uses `fas+pus+eng`.
-- The main OCR path never uses `ara`.
-- Missing `fas.traineddata` or `pus.traineddata` validation is present.
-- DOCX export contains RTL paragraph/run settings, right alignment, and page breaks.
-- Reader, thumbnail, and split page models are created for every PDF page.
-- Only rendered bitmap caches are limited.
-- OCR page confidence and low-confidence warnings are surfaced.
-- `Exact PDF Layout` is available as a visual, not-editable fallback.
-- Keyboard shortcuts are available: Ctrl+O, Ctrl+E, Ctrl+S, Esc.
+Focused tests can also be run directly:
 
-## Manual Test Setup
+```powershell
+dotnet run --project Tests\PdfToWordConverter.Tests\PdfToWordConverter.Tests.csproj
+```
 
-Use a tessdata folder containing:
-- `eng.traineddata`
-- `fas.traineddata`
-- `pus.traineddata`
+Expected automated coverage:
 
-Do not require or install `ara.traineddata` for the main Dari/Pashto OCR workflow.
+- OCR language mapping for `eng`, `fas`, `pus`, and `ara`
+- Dari RTL paragraph detection
+- Pashto RTL paragraph detection
+- mixed Dari + English term preservation
+- mixed Pashto + English term preservation
+- DOCX bidi/run/font properties
+- no manual text-reversal operations in the extraction/export pipeline
+- known reversed text regression: `شزومآ رد یعونصم شوه تیمها`
+- no output file after a failing operation
 
-Use Microsoft Word for final DOCX inspection because Word rendering is the target behavior. The Dari/Pashto editable OCR mode renders each PDF page at 300 DPI.
+## OCR Data Setup
 
-## Test Matrix
+Use a tessdata folder containing the files needed for the selected profile:
 
-| ID | Case | Input | Settings | Expected result | Status |
-| --- | --- | --- | --- | --- | --- |
-| 1 | Thesis sample | `وب پیشرفته با (PHP).pdf` | Mode: Dari/Pashto Editable OCR; OCR Language: Dari / Pashto; Export: DOCX | Output is editable. Dari text is readable. English terms such as `PHP`, `HTML`, `MySQL`, and `URL` remain readable. | Manual |
-| 2 | Persian/Dari scanned PDF | Scanned Persian/Dari page containing Dari/Persian letters such as pe, che, zhe, and gaf | Mode: Dari/Pashto Editable OCR | OCR uses `fas+pus+eng`. Text is not manually reversed. DOCX paragraphs are RTL and right aligned. | Manual |
-| 3 | Pashto scanned PDF | Scanned Pashto page containing Pashto-specific letters such as tte, ddal, rre, ghe, xeen, gaf, noon ghunna, tse, and dze | Mode: Dari/Pashto Editable OCR | Pashto support is available through `pus.traineddata`. Text is usable and editable in Word. | Manual |
-| 4 | Missing traineddata | Temporarily remove or rename `fas.traineddata` or `pus.traineddata` | Mode: Dari/Pashto Editable OCR | App shows a clear missing traineddata error before OCR work starts. App does not crash. | Manual |
-| 5 | Multi-page reader/thumbnails | PDF with more than 8 pages | Open PDF; inspect Reader, Thumbnail, and Split views | All pages are listed. Page placeholders exist for every page. Only rendered bitmap caches are limited. | Manual |
-| 6 | Exact visual fallback | Any PDF | Mode: Exact PDF Layout; Save Word | One rendered PDF page is inserted per Word page. No OCR is run and no editable text is appended. | Manual |
-| 7 | Split all pages | PDF with more than 8 pages | Split range: `all`; extract pages | Output includes all pages. Range `150-154` also works for a 154-page PDF. | Manual |
-| 8 | OCR confidence UI | Scanned Dari/Pashto PDF | Mode: Dari/Pashto Editable OCR | Progress log shows OCR page progress and average confidence. Low-confidence pages produce a warning. | Manual |
-| 9 | Keyboard shortcuts | Any loaded PDF | Press Ctrl+O, Ctrl+E, Ctrl+S, Esc | Open, convert, save, and cancel commands are reachable from the keyboard. | Manual |
+- English: `eng.traineddata`
+- Dari / Persian: `fas.traineddata`
+- Pashto: `pus.traineddata`
+- Arabic: `ara.traineddata`
 
-## Acceptance Notes
+The app must stop conversion with a clear message when a selected language file is missing. It must not create a DOCX after OCR setup failure.
 
-- The result does not need to be pixel-perfect like the PDF.
-- The output must be usable and editable in Word.
-- Do not manually reverse whole lines or paragraphs for RTL text.
-- Do not append rendered PDF page images before the editable OCR text in the Dari/Pashto Editable OCR mode.
-- Detailed exception information should go to `log.txt`; user-facing UI should show short, clear messages.
-- Inspect the final DOCX in Microsoft Word, not only in the app preview.
+## Manual Test Matrix
+
+| ID | Case | Input | Settings | Expected result |
+|---|---|---|---|---|
+| 1 | English searchable PDF | PDF with selectable English text | Mode: Smart Editable or Editable Text; Profile: English | Text extracts quickly. Output DOCX is editable, LTR, valid, and not empty. |
+| 2 | Dari/Persian searchable PDF | Searchable Dari/Persian PDF | Mode: Editable Text; Profile: Dari/Persian | Native text is exported without manual reversal. If the extracted text appears reversed, conversion stops and recommends OCR Editable. |
+| 3 | Pashto searchable PDF | Searchable Pashto PDF | Mode: Editable Text; Profile: Pashto | Native text is exported without manual reversal. English terms remain readable. |
+| 4 | English scanned PDF | Image-only English PDF | Mode: OCR Editable; Profile: English | OCR uses `eng`. Output DOCX contains readable editable English text. |
+| 5 | Dari/Persian scanned PDF | Image-only Dari/Persian PDF | Mode: OCR Editable or Dari/Pashto OCR | OCR uses `fas+eng` or `fas+pus+eng`. DOCX text is readable, RTL, right aligned, and not reversed. |
+| 6 | Pashto scanned PDF | Image-only Pashto PDF with Pashto-specific letters | Mode: Pashto profile or Dari/Pashto OCR | OCR uses `pus+fas+eng` or `fas+pus+eng`. Pashto output is editable and readable in Word. |
+| 7 | Arabic scanned PDF | Image-only Arabic PDF | Mode: Arabic profile | If `ara.traineddata` exists, OCR uses `ara` or `ara+eng`. DOCX is RTL and readable. If missing, app shows a clear missing-data error. |
+| 8 | Mixed RTL + English terms | Dari/Pashto PDF containing `AI`, `OCR`, `PDF`, `Word`, `Machine Learning` | Smart Editable or OCR Editable | English terms remain readable and are not reversed inside RTL paragraphs. |
+| 9 | Visual reference | Visual-heavy PDF | Mode: Visual Reference | DOCX contains rendered page images only. It is clearly non-editable reference output. |
+| 10 | Large PDF | 100+ page PDF | Smart Editable or OCR Editable | UI remains responsive. Processing is page-by-page. Cancel stops work. |
+| 11 | Split/Merge | Multi-page PDF and missing merge input negative test | Split range `all`, `1-3`, invalid `x-y`; merge valid and invalid inputs | Valid operations succeed. Invalid operations fail clearly and do not create misleading output files. |
+
+## Microsoft Word Comparison
+
+Ask the user to provide:
+
+- original PDF
+- Microsoft Word converted DOCX
+- this app's converted DOCX
+
+Run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\evaluate_quality.ps1 `
+  -OriginalPdf "input.pdf" `
+  -MicrosoftWordDocx "word-output.docx" `
+  -AppDocx "app-output.docx" `
+  -OutputReport "quality-report.md"
+```
+
+Acceptable improvement claims must be based on:
+
+- fewer likely reversed RTL lines
+- fewer unreadable lines
+- better preservation of English terms inside RTL paragraphs
+- valid editable DOCX output
+
+Do not claim pixel-perfect layout superiority.
+
+## DOCX Inspection
+
+Open output files in Microsoft Word and verify:
+
+- Word opens the document without repair prompts.
+- English text is LTR.
+- Dari/Persian/Pashto/Arabic text is RTL, right aligned, and readable.
+- English terms inside RTL paragraphs remain readable.
+- Page breaks are preserved when the setting is enabled.
+- Empty or corrupt output is not produced after failures.
+
+## Failure Behavior
+
+Expected failure cases:
+
+- Missing `eng`, `fas`, `pus`, or `ara` traineddata for the selected profile.
+- Searchable PDF extraction produces likely reversed RTL text.
+- Encrypted, corrupt, or unsupported PDF.
+- Missing merge input file.
+- Output folder not writable.
+- User cancellation.
+
+For each failure, the app should show a short useful message, log technical details, and avoid creating or replacing the final output file.

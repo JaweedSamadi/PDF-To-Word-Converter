@@ -9,6 +9,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using PdfToWordConverter.Core.Exceptions;
+using PdfToWordConverter.Models;
 
 namespace PdfToWordConverter.Services
 {
@@ -97,7 +98,7 @@ namespace PdfToWordConverter.Services
                         for (int i = 0; i < total; i++)
                         {
                             ct.ThrowIfCancellationRequested();
-                            string pageText = RtlTextService.ConvertVisualToLogicalByWordsSafely(document.GetPdfText(i) ?? "");
+                            string pageText = RtlTextService.NormalizeExtractedText(document.GetPdfText(i) ?? "", RtlLanguage.Auto, DigitMode.PreserveOriginal);
                             if (!string.IsNullOrWhiteSpace(pageText))
                             {
                                 sb.AppendLine("--- Page " + (i + 1) + " ---");
@@ -175,7 +176,7 @@ namespace PdfToWordConverter.Services
             int dpi = 120,
             CancellationToken ct = default(CancellationToken))
         {
-            if (dpi > 300) dpi = 300;
+            if (dpi > 400) dpi = 400;
             if (dpi < 72)  dpi = 72;
 
             return await Task.Run(() =>
@@ -235,7 +236,7 @@ namespace PdfToWordConverter.Services
             IProgress<int> progress = null,
             CancellationToken ct = default(CancellationToken))
         {
-            if (dpi > 300) dpi = 300;
+            if (dpi > 400) dpi = 400;
             if (dpi < 72)  dpi = 72;
 
             return await Task.Run(() =>
@@ -272,8 +273,13 @@ namespace PdfToWordConverter.Services
                             catch (OperationCanceledException) { throw; }
                             catch (Exception ex)
                             {
-                                LoggingService.Warning("Page " + (i + 1) + " render error: " + ex.Message);
-                                images.Add(new Bitmap(800, 1100)); // placeholder blank page
+                                foreach (var image in images) image.Dispose();
+                                images.Clear();
+                                throw new PdfProcessingException(
+                                    "Failed to render PDF page " + (i + 1) + ". Error: " + ex.Message,
+                                    path,
+                                    i + 1,
+                                    ex);
                             }
                             progress?.Report((i + 1) * 100 / Math.Max(1, total));
                         }

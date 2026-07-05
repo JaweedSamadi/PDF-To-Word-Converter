@@ -1,13 +1,21 @@
-# Copy this file to appsettings.txt if the app needs local machine settings.
+# Optional local settings template.
+# The app stores real user settings in:
+# %LOCALAPPDATA%\PDF To Word Studio\appsettings.txt
 # Do not commit appsettings.txt because it may contain personal Windows paths.
 
-DefaultConversionProfile=AutoDetect
-DefaultConversionMode=DariPashtoEditableOcr
-OcrLanguage=fas+pus+eng
-Dpi=300
-ForceRtl=True
+TesseractDataPath=C:\Program Files\Tesseract-OCR\tessdata
+DefaultDocumentLanguage=Dari + Pashto + English
+AutoDetectLanguage=False
+UseSmartDetection=True
+PreserveLayout=False
+UseHybridVisualLayer=False
+UseLocalAiLayout=False
+RenderDpi=300
+ForceRtl=False
 PreservePageBreaks=True
-DigitMode=Preserve
-TessdataPath=C:\Program Files\Tesseract-OCR\tessdata
-OutputFolder=
-Theme=Light
+DigitMode=Preserve digits
+DefaultConversionProfile=AutoDetect
+DefaultConversionMode=AutoSmart
+ThemeMode=Light
+LogFilePath=
+LastOutputFolder=

@@ -6,6 +6,7 @@ namespace PdfToWordConverter.Models
     {
         public string Text { get; set; } = "";
         public string LayoutJsonPath { get; set; } = "";
+        public string TempDirectory { get; set; } = "";
         public string RequestedLanguage { get; set; } = "";
         public string ActualLanguage { get; set; } = "";
         public IList<PaddleLayoutPage> Pages { get; set; } = new List<PaddleLayoutPage>();
@@ -43,6 +44,7 @@ namespace PdfToWordConverter.Models
         public string ColorHex { get; set; } = "";
         public string FillHex { get; set; } = "";
         public string ImagePath { get; set; } = "";
+        public double PageCoverage { get; set; }
         public bool Bold { get; set; }
         public bool Italic { get; set; }
         public bool Underline { get; set; }

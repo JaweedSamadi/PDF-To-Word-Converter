@@ -55,21 +55,15 @@ namespace PdfToWordConverter.Services
 
                 var outputDir = Path.Combine(Path.GetTempPath(), "PdfToWord_PaddleOCR", Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(outputDir);
-
-                // Some PaddleOCR/PaddleX versions expect a local static folder in the working directory.
-                // Create it automatically so the user never has to create Tools/static by hand.
                 string appBase = AppDomain.CurrentDomain.BaseDirectory;
-                Directory.CreateDirectory(Path.Combine(appBase, "static"));
-                Directory.CreateDirectory(Path.Combine(appBase, "tools", "static"));
-                Directory.CreateDirectory(Path.Combine(Directory.GetCurrentDirectory(), "static"));
-                Directory.CreateDirectory(Path.Combine(Directory.GetCurrentDirectory(), "tools", "static"));
+                Directory.CreateDirectory(Path.Combine(outputDir, "static"));
 
                 string outputText = Path.Combine(outputDir, "layout_text.txt");
                 string outputJson = Path.Combine(outputDir, "layout.json");
 
                 var args = Quote(script) + " " + Quote(pdfPath) + " " + Quote(outputDir) + " " + Quote(MapPaddleLanguage(selectedLanguage));
                 var psi = CreatePythonStartInfo(args);
-                psi.WorkingDirectory = appBase;
+                psi.WorkingDirectory = outputDir;
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
                 psi.StandardOutputEncoding = Encoding.UTF8;
@@ -93,7 +87,7 @@ namespace PdfToWordConverter.Services
                     if (proc.ExitCode != 0)
                     {
                         throw new InvalidOperationException(
-                            "Local PaddleOCR failed. Install it once using INSTALL_PADDLEOCR_LOCAL.bat. Details:\n" + stderr);
+                            BuildPaddleFailureMessage(stderr.ToString()));
                     }
                 }
 
@@ -102,6 +96,7 @@ namespace PdfToWordConverter.Services
                 {
                     var layout = ParseLayoutJson(outputJson);
                     layout.LayoutJsonPath = outputJson;
+                    layout.TempDirectory = outputDir;
                     if (File.Exists(outputText))
                         layout.Text = File.ReadAllText(outputText, Encoding.UTF8);
                     if (string.IsNullOrWhiteSpace(layout.Text))
@@ -113,6 +108,7 @@ namespace PdfToWordConverter.Services
                 if (string.IsNullOrWhiteSpace(result)) result = "PaddleOCR completed, but no text output was produced.";
                 return new PaddleOcrLayoutResult
                 {
+                    TempDirectory = outputDir,
                     Text = File.Exists(outputText) ? File.ReadAllText(outputText, Encoding.UTF8) : result
                 };
             }, ct);
@@ -172,6 +168,7 @@ namespace PdfToWordConverter.Services
                             ColorHex = AsString(Get(blockMap, "color")),
                             FillHex = AsString(Get(blockMap, "fill")),
                             ImagePath = AsString(Get(blockMap, "image_path")),
+                            PageCoverage = AsDouble(Get(blockMap, "page_coverage")),
                             Bold = AsBool(Get(blockMap, "bold")),
                             Italic = AsBool(Get(blockMap, "italic")),
                             Underline = AsBool(Get(blockMap, "underline"))
@@ -446,6 +443,9 @@ namespace PdfToWordConverter.Services
 
         private static string MapPaddleLanguage(string language)
         {
+            var normalized = (language ?? "").Trim().ToLowerInvariant();
+            if (normalized == "arabic" || normalized == "ar" || normalized == "ara")
+                return "arabic";
             return "en";
         }
 
@@ -464,6 +464,20 @@ namespace PdfToWordConverter.Services
         private static string Quote(string value)
         {
             return "\"" + value.Replace("\"", "\\\"") + "\"";
+        }
+
+        private static string BuildPaddleFailureMessage(string stderr)
+        {
+            string details = stderr ?? "";
+            if (details.IndexOf("np.sctypes", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                details.IndexOf("NumPy 2.0", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "Local PaddleOCR failed because the Python environment has NumPy 2.x installed, " +
+                       "but this PaddleOCR stack requires NumPy 1.26.x. Run INSTALL_PADDLEOCR_LOCAL.bat again, " +
+                       "or run: python -m pip install --force-reinstall \"numpy>=1.26.0,<2.0\"\n\nDetails:\n" + details;
+            }
+
+            return "Local PaddleOCR failed. Install it once using INSTALL_PADDLEOCR_LOCAL.bat. Details:\n" + details;
         }
     }
 }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Windows.Media;
 
 namespace PdfToWordConverter.Models
@@ -9,6 +10,7 @@ namespace PdfToWordConverter.Models
     public class AppSettings
     {
         public string TesseractDataPath  { get; set; } = @"C:\Program Files\Tesseract-OCR\tessdata";
+        public string DefaultDocumentLanguage { get; set; } = "Dari + Pashto + English";
         public string DefaultOcrLanguage { get; set; } = "Dari / Pashto";
         public bool   AutoDetectLanguage { get; set; } = false;
         public bool   UseSmartDetection  { get; set; } = true;
@@ -18,11 +20,12 @@ namespace PdfToWordConverter.Models
         public int    RenderDpi          { get; set; } = 300;
         public bool   ForceRtl           { get; set; } = true;
         public bool   PreservePageBreaks { get; set; } = true;
+        public bool   StrictRtlValidation { get; set; } = false;
         public string DigitMode          { get; set; } = "Preserve digits";
         public string DefaultConversionProfile { get; set; } = "AutoDetect";
-        public string DefaultConversionMode { get; set; } = "Dari/Pashto Editable OCR";
+        public string DefaultConversionMode { get; set; } = "AutoSmart";
         public string ThemeMode          { get; set; } = "Light";
-        public string LogFilePath        { get; set; } = "log.txt";
+        public string LogFilePath        { get; set; } = "";
         public string LastOutputFolder   { get; set; } = "";
     }
 
@@ -44,7 +47,9 @@ namespace PdfToWordConverter.Models
         AutoDetect,
         English,
         Dari,
-        Pashto
+        Persian,
+        Pashto,
+        Arabic
     }
 
     public enum ThemeMode
@@ -90,6 +95,16 @@ namespace PdfToWordConverter.Models
         public override string ToString() => Name;
     }
 
+    public class DocumentLanguageOption : NotifyBase
+    {
+        public string Name { get; set; }
+
+        private bool _isSelected;
+        public bool IsSelected { get { return _isSelected; } set { Set(ref _isSelected, value); } }
+
+        public override string ToString() => Name;
+    }
+
     public class OcrPageResult
     {
         public int PageNumber { get; set; }
@@ -98,6 +113,44 @@ namespace PdfToWordConverter.Models
         public string LanguageUsed { get; set; } = "";
         public bool IsRtl { get; set; }
         public IList<string> Warnings { get; set; } = new List<string>();
+    }
+
+    public class ConversionRequest
+    {
+        public string InputPdfPath { get; set; }
+        public string OutputDocxPath { get; set; }
+        public ConversionMode ConversionMode { get; set; }
+        public string DocumentLanguage { get; set; }
+        public bool SourceHasSelectableTextHint { get; set; }
+        public int Dpi { get; set; } = 300;
+        public bool PreservePageBreaks { get; set; } = true;
+        public CancellationToken CancellationToken { get; set; }
+    }
+
+    public class PdfInspectionResult
+    {
+        public int PageCount { get; set; }
+        public int PagesWithRealText { get; set; }
+        public bool HasNativeText { get; set; }
+        public bool IsLikelyScanned { get; set; }
+        public bool HasMixedTextAndImages { get; set; }
+        public bool HasImages { get; set; }
+        public bool HasTablesLikely { get; set; }
+        public bool IsRightToLeftLikely { get; set; }
+        public string SummaryForUser { get; set; } = "";
+    }
+
+    public class ResolvedConversionPlan
+    {
+        public bool UseNativeText { get; set; }
+        public bool UseOcr { get; set; }
+        public string TesseractLanguage { get; set; } = "";
+        public string PaddleLanguage { get; set; } = "";
+        public bool IsRightToLeft { get; set; }
+        public RtlLanguage RtlLanguage { get; set; } = RtlLanguage.Auto;
+        public IList<string> Warnings { get; set; } = new List<string>();
+        public string ExplanationForUser { get; set; } = "";
+        public string ExportPath { get; set; } = "";
     }
 
     // ── INPC base so UI updates when Image/IsSelected change ──────────────
@@ -165,6 +218,12 @@ namespace PdfToWordConverter.Models
         public TimeSpan     Duration                { get; set; }
         public ConversionMode Mode                  { get; set; }
         public bool         SourceHasSelectableText { get; set; }
+        public ResolvedConversionPlan Plan          { get; set; }
+        public NativePdfLayoutResult NativeLayout   { get; set; }
+        public bool UsedNativeLayoutPath            { get; set; }
+        public bool UsedOcr                         { get; set; }
+        public bool UsedDirectSelectableTextFallback { get; set; }
+        public bool UsedLegacyExportFallback        { get; set; }
         public PaddleOcrLayoutResult PaddleLayout   { get; set; }
         public IList<string> Warnings               { get; set; } = new List<string>();
         public IList<OcrPageResult> OcrPages        { get; set; } = new List<OcrPageResult>();

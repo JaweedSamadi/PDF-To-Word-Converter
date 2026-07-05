@@ -20,6 +20,10 @@ using PIC = DocumentFormat.OpenXml.Drawing.Pictures;
 
 namespace PdfToWordConverter.Services
 {
+    /// <summary>
+    /// Legacy export service. Searchable native-text PDFs should use DocxLayoutWriter;
+    /// this service remains for OCR, visual exports, and explicit fallback paths.
+    /// </summary>
     public class ExportService
     {
         private const int TwipsPerPoint = 20;
@@ -28,17 +32,17 @@ namespace PdfToWordConverter.Services
         private const int DefaultPageHeightTwips = 15840;
         private static readonly HashSet<string> RtlCommonWords = new HashSet<string>(StringComparer.Ordinal)
         {
-            "Ø¨Ø³Ù…", "Ø§Ù„Ù„Ù‡", "Ø§Ù„Ù„Ù‡Ù…", "Ø§Ù„Ø±Ø­Ù…Ù†", "Ø§Ù„Ø±Ø­ÛŒÙ…", "Ø±Ø­Ù…Ø§Ù†", "Ø±Ø­ÛŒÙ…", "Ù…Ø­Ù…Ø¯", "Ø§Ø³Ù„Ø§Ù…", "Ø¹Ù„ÛŒÚ©Ù…",
-            "Ø³Ù„Ø§Ù…", "Ø§Ø­ØªØ±Ø§Ù…", "Ù…Ø­ØªØ±Ù…", "Ù…Ø­ØªØ±Ù…Ù‡", "Ø¬Ù†Ø§Ø¨", "Ø¢Ù‚Ø§ÛŒ", "Ø®Ø§Ù†Ù…", "Ø±ÛŒØ§Ø³Øª", "ÙˆØ²Ø§Ø±Øª",
-            "Ø¯Ø§Ù†Ø´Ú¯Ø§Ù‡", "Ø¯Ø§Ù†Ø´Ú©Ø¯Ù‡", "Ù…Ø±Ú©Ø²", "Ø§Ø¯Ø§Ø±Ù‡", "Ù…Ú©ØªØ¨", "Ù…Ø¯Ø±Ø³Ù‡", "Ú©Ø§Ø¨Ù„", "Ø§ÙØºØ§Ù†Ø³ØªØ§Ù†",
-            "Ø´Ù…Ø§Ø±Ù‡", "ØªØ§Ø±ÛŒØ®", "Ù…ÙˆØ¶ÙˆØ¹", "Ø¹Ù†ÙˆØ§Ù†", "Ù†Ø§Ù…", "Ù†Ø§Ù…Ø²Ø¯", "Ø¬Ø¯ÙˆÙ„", "ØµÙØ­Ù‡", "ÙØµÙ„",
-            "Ù…Ø´Ø®ØµØ§Øª", "Ù…Ù‚Ø¯Ø§Ø±", "Ù†ØªÛŒØ¬Ù‡", "Ù‡Ø¯Ù", "Ù…Ù†Ø¨Ø¹", "ÙØ§ÛŒÙ„", "Ù†Ø³Ø®Ù‡", "Ø¢Ù…Ø§Ø¯Ù‡", "ØªØ¨Ø¯ÛŒÙ„",
-            "Ù¾Ø±Ø¯Ø§Ø²Ø´", "ØªÙˆØ³Ø·", "Ù…ØªÙ†", "ÙØ§Ø±Ø³ÛŒ", "Ø¯Ø±ÛŒ", "Ù¾Ø´ØªÙˆ", "Ø¹Ø±Ø¨ÛŒ", "Ø³Ù†Ø¯", "Ù…Ø¯Ø±Ú©",
-            "Ø§ÛŒÙ†", "Ø¢Ù†", "Ø§Ø³Øª", "Ù‡Ø³Øª", "Ø´Ø¯", "Ø´Ø¯Ù‡", "Ø´ÙˆØ¯", "Ú©Ø±Ø¯", "Ú¯Ø±Ø¯Ø¯", "Ø¨Ø§Ø´Ø¯", "Ù…ÛŒØ¨Ø§Ø´Ø¯",
-            "Ø¨Ø±Ø§ÛŒ", "Ø¯Ø±", "Ø¨Ù‡", "Ø§Ø²", "Ø¨Ø§", "Ø±Ø§", "Ú©Ù‡", "ÛŒÚ©", "ÛŒØ§", "ØªØ§", "Ùˆ", "Ù†ÛŒØ²", "Ù‡Ø±",
-            "Ù‡Ø§ÛŒ", "Ù‡Ø§", "ØªØ±", "ØªØ±ÛŒÙ†"
+            "بسم", "الله", "اللهم", "الرحمن", "الرحیم", "رحمان", "رحیم", "محمد", "اسلام", "علیکم",
+            "سلام", "احترام", "محترم", "محترمه", "جناب", "آقای", "خانم", "ریاست", "وزارت",
+            "دانشگاه", "دانشکده", "مرکز", "اداره", "مکتب", "مدرسه", "کابل", "افغانستان",
+            "شماره", "تاریخ", "موضوع", "عنوان", "نام", "نامزد", "جدول", "صفحه", "فصل",
+            "مشخصات", "مقدار", "نتیجه", "هدف", "منبع", "فایل", "نسخه", "آماده", "تبدیل",
+            "پردازش", "توسط", "متن", "فارسی", "دری", "پشتو", "عربی", "سند", "مدرک",
+            "این", "آن", "است", "هست", "شد", "شده", "شود", "کرد", "گردد", "باشد", "میباشد",
+            "برای", "در", "به", "از", "با", "را", "که", "یک", "یا", "تا", "و", "نیز", "هر",
+            "های", "ها", "تر", "ترین"
         };
-        public Task SaveAsWordAsync(string text, string savePath, bool rtl, CancellationToken ct)
+        public Task SaveAsWordAsync(string text, string savePath, bool rtl, bool preservePageBreaks, CancellationToken ct)
         {
             return Task.Run(() =>
             {
@@ -52,7 +56,7 @@ namespace PdfToWordConverter.Services
                     BuildNumbering(main);
 
                     var body = main.Document.Body;
-                    var pages = SplitTextPages(text).ToList();
+                    var pages = preservePageBreaks ? SplitTextPages(text).ToList() : new List<string> { text ?? "" };
                     if (pages.Count == 0)
                         pages.Add(string.Empty);
                     for (int pageIndex = 0; pageIndex < pages.Count; pageIndex++)
@@ -65,7 +69,7 @@ namespace PdfToWordConverter.Services
                             var block = MakePlainTextBlock(paragraph, rtl);
                             AppendBlock(body, block);
                         }
-                        if (pageIndex < pages.Count - 1)
+                        if (preservePageBreaks && pageIndex < pages.Count - 1)
                             AppendPageBreak(body);
                     }
 
@@ -75,7 +79,7 @@ namespace PdfToWordConverter.Services
             }, ct);
         }
 
-        public Task SaveRealWordAsync(string pdfPath, string savePath, bool rtl, IProgress<int> progress, CancellationToken ct)
+        public Task SaveRealWordAsync(string pdfPath, string savePath, bool rtl, bool preservePageBreaks, IProgress<int> progress, CancellationToken ct)
         {
             return Task.Run(() =>
             {
@@ -94,13 +98,13 @@ namespace PdfToWordConverter.Services
                     for (int page = 0; page < source.PageCount; page++)
                     {
                         ct.ThrowIfCancellationRequested();
-                        var text = RtlTextService.ConvertVisualToLogicalByWordsSafely(source.GetPdfText(page) ?? "");
+                        var text = RtlTextService.NormalizeExtractedText(source.GetPdfText(page) ?? "", RtlLanguage.Auto, DigitMode.PreserveOriginal);
                         foreach (var paragraph in SplitTextParagraphs(text))
                         {
                             var block = MakePlainTextBlock(paragraph, rtl);
                             AppendBlock(body, block);
                         }
-                        if (page < source.PageCount - 1)
+                        if (preservePageBreaks && page < source.PageCount - 1)
                             AppendPageBreak(body);
                         progress?.Report((page + 1) * 100 / Math.Max(1, source.PageCount));
                     }
@@ -176,7 +180,7 @@ namespace PdfToWordConverter.Services
                         for (int i = 0; i < pages.Count; i++)
                         {
                             ct.ThrowIfCancellationRequested();
-                            AppendPageImage(body, main, pages[i], i + 1);
+                            AppendPageImage(body, main, pages[i], i + 1, PageLayoutMetrics.Default());
                             if (i < pages.Count - 1)
                                 AppendPageBreak(body);
                             progress?.Report((i + 1) * 80 / total);
@@ -202,6 +206,128 @@ namespace PdfToWordConverter.Services
                     }
 
                     AppendSectionProps(body, PageLayoutMetrics.Default(), main, new HeaderFooterInfo(), rtl);
+                    main.Document.Save();
+                }
+            }, ct);
+        }
+
+        public Task SaveHybridPdfWordAsync(string pdfPath, string extractedText, string savePath, bool rtl, int dpi, IProgress<int> progress, CancellationToken ct)
+        {
+            return Task.Run(() =>
+            {
+                ct.ThrowIfCancellationRequested();
+                dpi = Math.Max(72, Math.Min(300, dpi));
+
+                using (var source = PdfDocument.Load(pdfPath))
+                using (var doc = WordprocessingDocument.Create(savePath, WordprocessingDocumentType.Document))
+                {
+                    var main = doc.AddMainDocumentPart();
+                    main.Document = new Document(new Body());
+                    BuildStyles(main, rtl);
+                    BuildDocumentSettings(main, rtl);
+                    BuildNumbering(main);
+
+                    var body = main.Document.Body;
+                    var metrics = BuildMetricsFromPdf(source);
+                    int total = Math.Max(1, source.PageCount);
+
+                    for (int i = 0; i < source.PageCount; i++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var pageSize = source.PageSizes[i];
+                        int widthPx = Math.Max(1, (int)Math.Round(pageSize.Width / 72.0 * dpi));
+                        int heightPx = Math.Max(1, (int)Math.Round(pageSize.Height / 72.0 * dpi));
+                        if (widthPx > 4000) widthPx = 4000;
+                        if (heightPx > 5200) heightPx = 5200;
+
+                        using (var rendered = source.Render(i, widthPx, heightPx, dpi, dpi, false))
+                        {
+                            var renderedBitmap = (Bitmap)rendered;
+                            using (var bitmap = renderedBitmap.Clone(
+                                new Rectangle(0, 0, renderedBitmap.Width, renderedBitmap.Height),
+                                PixelFormat.Format32bppArgb))
+                            {
+                                AppendPageImage(body, main, bitmap, i + 1, metrics);
+                            }
+                        }
+
+                        if (i < source.PageCount - 1)
+                            AppendPageBreak(body);
+                        progress?.Report((i + 1) * 70 / total);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(extractedText))
+                    {
+                        if (source.PageCount > 0)
+                            AppendPageBreak(body);
+
+                        AppendBlock(body, new LayoutBlock
+                        {
+                            Text = "Editable text",
+                            Kind = BlockKind.Heading2,
+                            Bold = true,
+                            FontSizePt = 14,
+                            SpacingBefore = 240,
+                            SpacingAfter = 120
+                        });
+
+                        foreach (var paragraph in SplitTextParagraphs(extractedText))
+                            AppendBlock(body, MakePlainTextBlock(paragraph, rtl));
+                    }
+
+                    AppendSectionProps(body, metrics, main, new HeaderFooterInfo(), rtl);
+                    main.Document.Save();
+                    progress?.Report(100);
+                }
+            }, ct);
+        }
+
+        public Task SaveVisualPdfWordAsync(string pdfPath, string savePath, int dpi, IProgress<int> progress, CancellationToken ct)
+        {
+            return Task.Run(() =>
+            {
+                ct.ThrowIfCancellationRequested();
+                dpi = Math.Max(72, Math.Min(300, dpi));
+
+                using (var source = PdfDocument.Load(pdfPath))
+                using (var doc = WordprocessingDocument.Create(savePath, WordprocessingDocumentType.Document))
+                {
+                    var main = doc.AddMainDocumentPart();
+                    main.Document = new Document(new Body());
+                    BuildStyles(main, false);
+                    BuildDocumentSettings(main, false);
+                    BuildNumbering(main);
+
+                    var body = main.Document.Body;
+                    var metrics = BuildMetricsFromPdf(source);
+                    int total = Math.Max(1, source.PageCount);
+
+                    for (int i = 0; i < source.PageCount; i++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var pageSize = source.PageSizes[i];
+                        int widthPx = Math.Max(1, (int)Math.Round(pageSize.Width / 72.0 * dpi));
+                        int heightPx = Math.Max(1, (int)Math.Round(pageSize.Height / 72.0 * dpi));
+                        if (widthPx > 4000) widthPx = 4000;
+                        if (heightPx > 5200) heightPx = 5200;
+
+                        using (var rendered = source.Render(i, widthPx, heightPx, dpi, dpi, false))
+                        {
+                            var renderedBitmap = (Bitmap)rendered;
+                            using (var bitmap = renderedBitmap.Clone(
+                                new Rectangle(0, 0, renderedBitmap.Width, renderedBitmap.Height),
+                                PixelFormat.Format32bppArgb))
+                            {
+                                AppendPageImage(body, main, bitmap, i + 1, metrics);
+                            }
+                        }
+
+                        if (i < source.PageCount - 1)
+                            AppendPageBreak(body);
+                        progress?.Report((i + 1) * 100 / total);
+                    }
+
+                    AppendSectionProps(body, metrics, main, new HeaderFooterInfo(), false);
                     main.Document.Save();
                 }
             }, ct);
@@ -711,7 +837,7 @@ namespace PdfToWordConverter.Services
         private static bool IsTocHeading(string text)
         {
             string t = NormalizeLine(text);
-            return Regex.IsMatch(t, @"^(table\s+of\s+contents|contents|ÙÙ‡Ø±Ø³Øª|ÙÙ‡Ø±Ø³Øª\s+Ù…Ø·Ø§Ù„Ø¨)$", RegexOptions.IgnoreCase);
+            return Regex.IsMatch(t, @"^(table\s+of\s+contents|contents|فهرست|فهرست\s+مطالب)$", RegexOptions.IgnoreCase);
         }
 
         private static string CleanTocHeading(string text)
@@ -725,15 +851,15 @@ namespace PdfToWordConverter.Services
             entry = null;
             string t = CleanText(text);
             if (t.Length < 4 || IsTocHeading(t)) return false;
-            var match = Regex.Match(t, @"^(?<title>.+?)\s*(?<leader>(\.{2,}|â€¦{1,}|\u2024{2,}|[-â€“â€”]{2,}|\s{3,}))\s*(?<page>\d{1,4}|[ivxlcdmIVXLCDM]{1,8})$");
+            var match = Regex.Match(t, @"^(?<title>.+?)\s*(?<leader>(\.{2,}|…{1,}|\u2024{2,}|[-–—]{2,}|\s{3,}))\s*(?<page>\d{1,4}|[ivxlcdmIVXLCDM]{1,8})$");
             if (!match.Success)
                 match = Regex.Match(t, @"^(?<title>(\d+(\.\d+)*[\.\)]?\s+|[A-Za-z][\.\)]\s+)?[^\d].{4,}?)\s+(?<page>\d{1,4})$");
             if (!match.Success) return false;
 
-            string title = Regex.Replace(match.Groups["title"].Value.Trim(), @"\s*(\.{2,}|â€¦{1,}|[-â€“â€”]{2,})\s*$", "").Trim();
+            string title = Regex.Replace(match.Groups["title"].Value.Trim(), @"\s*(\.{2,}|…{1,}|[-–—]{2,})\s*$", "").Trim();
             string page = match.Groups["page"].Value.Trim();
             if (title.Length < 3 || page.Length == 0) return false;
-            if (Regex.IsMatch(title, @"[.!?]\s*$") && !Regex.IsMatch(t, @"\.{2,}|â€¦")) return false;
+            if (Regex.IsMatch(title, @"[.!?]\s*$") && !Regex.IsMatch(t, @"\.{2,}|…")) return false;
 
             entry = new TocEntryParts { Title = title, PageNumber = page };
             return true;
@@ -1514,7 +1640,7 @@ namespace PdfToWordConverter.Services
         {
             if (lines == null || lines.Count == 0 || page == null || page.Width <= 0) return false;
             double pageCenter = page.Width / 2.0;
-            // Use a slightly wider tolerance for RTL documents â€” official letterheads and
+            // Use a slightly wider tolerance for RTL documents; official letterheads and
             // stamps are often offset slightly from perfect center.
             bool hasRtl = lines.Any(l => ContainsArabicScript(l.Text));
             double tolerance = page.Width * (hasRtl ? 0.10 : 0.075);
@@ -1578,14 +1704,16 @@ namespace PdfToWordConverter.Services
             if (blk.Kind == BlockKind.Heading1 || blk.Kind == BlockKind.Heading2 || blk.Kind == BlockKind.Heading3 || blk.Kind == BlockKind.ListingCaption)
                 pPr.Append(new KeepNext(), new KeepLines());
 
-            pPr.Append(new Justification { Val = blk.Align });
-            if (blk.IsRtl) pPr.Append(new BiDi());
-            // Add paragraph mark run properties for RTL â€” Word uses these to set the base paragraph direction
-            if (blk.IsRtl)
+            if (blk.IsListItem)
             {
-                var pMarkRpr = new ParagraphMarkRunProperties(new RightToLeftText());
-                pPr.Append(pMarkRpr);
+                pPr.Append(new NumberingProperties(
+                    new NumberingLevelReference { Val = 0 },
+                    new NumberingId { Val = blk.NumberingId <= 0 ? (blk.IsNumberedList ? 2 : 1) : blk.NumberingId }));
             }
+
+            if (!string.IsNullOrEmpty(blk.HighlightHex))
+                pPr.Append(new Shading { Val = ShadingPatternValues.Clear, Fill = blk.HighlightHex });
+            if (blk.IsRtl) pPr.Append(new BiDi());
             pPr.Append(new SpacingBetweenLines
             {
                 Before = Math.Max(0, blk.SpacingBefore).ToString(),
@@ -1593,13 +1721,6 @@ namespace PdfToWordConverter.Services
                 Line = blk.Kind == BlockKind.CodeBlock ? "240" : "276",
                 LineRule = LineSpacingRuleValues.Auto
             });
-
-            if (blk.IsListItem)
-            {
-                pPr.Append(new NumberingProperties(
-                    new NumberingLevelReference { Val = 0 },
-                    new NumberingId { Val = blk.NumberingId <= 0 ? (blk.IsNumberedList ? 2 : 1) : blk.NumberingId }));
-            }
 
             int left = Math.Max(0, blk.IndentLeft);
             int right = Math.Max(0, blk.IndentRight);
@@ -1614,8 +1735,10 @@ namespace PdfToWordConverter.Services
                 pPr.Append(indentation);
             }
 
-            if (!string.IsNullOrEmpty(blk.HighlightHex))
-                pPr.Append(new Shading { Val = ShadingPatternValues.Clear, Fill = blk.HighlightHex });
+            pPr.Append(new Justification { Val = blk.Align });
+            // Add paragraph mark run properties for RTL; Word uses these to set the base paragraph direction.
+            if (blk.IsRtl)
+                pPr.Append(new ParagraphMarkRunProperties(new RightToLeftText()));
 
             p.Append(pPr);
 
@@ -1652,23 +1775,23 @@ namespace PdfToWordConverter.Services
             int tabPosition = Math.Max(1440, metrics == null ? 9000 : metrics.ContentWidthTwips);
             var pPr = new ParagraphProperties(
                 new ParagraphStyleId { Val = "TOCEntry" },
-                new Justification { Val = block.IsRtl ? JustificationValues.Right : JustificationValues.Left },
                 new Tabs(new TabStop
                 {
                     Val = block.IsRtl ? TabStopValues.Left : TabStopValues.Right,
                     Leader = TabStopLeaderCharValues.Dot,
                     Position = tabPosition
-                }),
-                new SpacingBetweenLines
+                }));
+            if (block.IsRtl) pPr.Append(new BiDi());
+            pPr.Append(new SpacingBetweenLines
                 {
                     Before = Math.Max(0, block.SpacingBefore).ToString(),
                     After = Math.Max(0, block.SpacingAfter).ToString(),
                     Line = "240",
                     LineRule = LineSpacingRuleValues.Auto
                 });
-            if (block.IsRtl) pPr.Append(new BiDi());
-            if (block.IsRtl) pPr.Append(new ParagraphMarkRunProperties(new RightToLeftText()));
             if (block.IndentLeft > 0) pPr.Append(new Indentation { Left = block.IndentLeft.ToString() });
+            pPr.Append(new Justification { Val = block.IsRtl ? JustificationValues.Right : JustificationValues.Left });
+            if (block.IsRtl) pPr.Append(new ParagraphMarkRunProperties(new RightToLeftText()));
 
             var p = new Paragraph(pPr);
             AppendTextRuns(p, block);
@@ -1687,14 +1810,6 @@ namespace PdfToWordConverter.Services
         private static RunProperties BuildRunProperties(LayoutBlock blk, bool runRtl)
         {
             var rPr = new RunProperties();
-            if (blk.Bold) rPr.Append(new Bold(), new BoldComplexScript());
-            if (blk.Italic) rPr.Append(new Italic(), new ItalicComplexScript());
-            if (blk.Underline) rPr.Append(new Underline { Val = UnderlineValues.Single });
-            if (runRtl) rPr.Append(new RightToLeftText());
-
-            // For RTL runs: prefer the source font when it's a known Persian/Arabic font.
-            // Fall back to "Tahoma" (widely available, supports Arabic script) only when no
-            // source font is specified or when the source font is a LTR-only Latin font.
             string font;
             if (blk.Kind == BlockKind.CodeBlock)
                 font = "Consolas";
@@ -1710,13 +1825,17 @@ namespace PdfToWordConverter.Services
                 ComplexScript = font                 // ComplexScript is what Word uses for Arabic/Persian
             });
 
-            int halfPoints = Math.Max(16, (int)Math.Round(blk.FontSizePt * 2));
-            rPr.Append(new FontSize { Val = halfPoints.ToString() });
-            rPr.Append(new FontSizeComplexScript { Val = halfPoints.ToString() });
+            if (blk.Bold) rPr.Append(new Bold(), new BoldComplexScript());
+            if (blk.Italic) rPr.Append(new Italic(), new ItalicComplexScript());
             string color = NormalizeHexColor(blk.TextColorHex);
             if (!string.IsNullOrEmpty(color))
                 rPr.Append(new DocumentFormat.OpenXml.Wordprocessing.Color { Val = color });
-            // Set language for RTL runs â€” tells Word to use Persian/Arabic text shaping engine
+            int halfPoints = Math.Max(16, (int)Math.Round(blk.FontSizePt * 2));
+            rPr.Append(new FontSize { Val = halfPoints.ToString() });
+            rPr.Append(new FontSizeComplexScript { Val = halfPoints.ToString() });
+            if (blk.Underline) rPr.Append(new Underline { Val = UnderlineValues.Single });
+            if (runRtl) rPr.Append(new RightToLeftText());
+            // Set language for RTL runs so Word uses the Persian/Arabic text shaping engine.
             if (runRtl)
                 rPr.Append(new Languages { Bidi = "fa-IR" });
             return rPr;
@@ -1839,8 +1958,9 @@ namespace PdfToWordConverter.Services
         private static Paragraph BuildCellParagraph(LayoutBlock block)
         {
             var p = new Paragraph();
-            var pPr = new ParagraphProperties(new Justification { Val = block.Align });
+            var pPr = new ParagraphProperties();
             if (block.IsRtl) pPr.Append(new BiDi());
+            pPr.Append(new Justification { Val = block.Align });
             if (block.IsRtl) pPr.Append(new ParagraphMarkRunProperties(new RightToLeftText()));
             p.Append(pPr);
             AppendTextRuns(p, block);
@@ -1851,15 +1971,16 @@ namespace PdfToWordConverter.Services
         {
             var p = new Paragraph();
             var block = MakePlainTextBlock(text, rtl);
-            var pPr = new ParagraphProperties(new Justification { Val = block.Align });
+            var pPr = new ParagraphProperties();
             if (block.IsRtl) pPr.Append(new BiDi());
+            pPr.Append(new Justification { Val = block.Align });
             if (block.IsRtl) pPr.Append(new ParagraphMarkRunProperties(new RightToLeftText()));
             p.Append(pPr);
             AppendTextRuns(p, block);
             return p;
         }
 
-        private static void AppendPageImage(Body body, MainDocumentPart main, Bitmap bmp, int id)
+        private static void AppendPageImage(Body body, MainDocumentPart main, Bitmap bmp, int id, PageLayoutMetrics metrics)
         {
             if (bmp == null) return;
             ImagePart part = main.AddImagePart(ImagePartType.Png);
@@ -1871,7 +1992,11 @@ namespace PdfToWordConverter.Services
                 part.FeedData(ms);
             }
 
-            long widthEmu = (long)(7.0 * EmusPerInch);
+            double widthInches = metrics == null
+                ? 7.0
+                : metrics.ContentWidthTwips / 1440.0;
+            widthInches = Math.Max(1.0, Math.Min(13.0, widthInches));
+            long widthEmu = (long)(widthInches * EmusPerInch);
             long heightEmu = (long)(widthEmu * (double)bmp.Height / Math.Max(1, bmp.Width));
             string relId = main.GetIdOfPart(part);
             var drawing = new Drawing(
@@ -1961,12 +2086,12 @@ namespace PdfToWordConverter.Services
         {
             string color = NormalizeHexColor(block == null ? null : block.TextColorHex) ?? "808080";
             var pPr = new ParagraphProperties(
+                new ParagraphBorders(new BottomBorder { Val = BorderValues.Single, Size = 6, Color = color }),
                 new SpacingBetweenLines
                 {
                     Before = Math.Max(0, block == null ? 0 : block.SpacingBefore).ToString(),
                     After = Math.Max(0, block == null ? 0 : block.SpacingAfter).ToString()
-                },
-                new ParagraphBorders(new BottomBorder { Val = BorderValues.Single, Size = 6, Color = color }));
+                });
             if (block != null && block.IndentLeft > 0)
                 pPr.Append(new Indentation { Left = block.IndentLeft.ToString() });
             body.Append(new Paragraph(pPr));
@@ -1976,12 +2101,12 @@ namespace PdfToWordConverter.Services
         {
             if (block == null || string.IsNullOrEmpty(block.HighlightHex)) return;
             var pPr = new ParagraphProperties(
+                new Shading { Val = ShadingPatternValues.Clear, Fill = block.HighlightHex },
                 new SpacingBetweenLines
                 {
                     Before = Math.Max(0, block.SpacingBefore).ToString(),
                     After = Math.Max(0, Math.Max(block.SpacingAfter, (int)Math.Round(block.Height * TwipsPerPoint * 0.35))).ToString()
-                },
-                new Shading { Val = ShadingPatternValues.Clear, Fill = block.HighlightHex });
+                });
             if (block.IndentLeft > 0)
                 pPr.Append(new Indentation { Left = block.IndentLeft.ToString() });
             body.Append(new Paragraph(pPr, new Run(new Text("") { Space = SpaceProcessingModeValues.Preserve })));
@@ -1992,7 +2117,7 @@ namespace PdfToWordConverter.Services
             var styles = main.StyleDefinitionsPart ?? main.AddNewPart<StyleDefinitionsPart>();
             styles.Styles = new Styles();
 
-            // Document-wide run defaults â€” critical for Persian/Arabic: sets ComplexScript font
+            // Document-wide run defaults are critical for Persian/Arabic: set ComplexScript font
             // and language so Word uses the correct shaping engine for all paragraphs.
             var docDefaults = new DocDefaults();
             var rPrDefault = new RunPropertiesDefault(new RunPropertiesBaseStyle(
@@ -2049,27 +2174,30 @@ namespace PdfToWordConverter.Services
         {
             var style = new Style { Type = StyleValues.Paragraph, StyleId = id };
             style.Append(new StyleName { Val = name });
-            var pPr = new StyleParagraphProperties(new SpacingBetweenLines { Before = "80", After = "80" });
-            if (rtl && id != "CodeBlock")
-                pPr.Append(new BiDi(), new Justification { Val = JustificationValues.Right });
+            var pPr = new StyleParagraphProperties();
             if (!string.IsNullOrEmpty(fill))
                 pPr.Append(new Shading { Val = ShadingPatternValues.Clear, Fill = fill });
+            if (rtl && id != "CodeBlock")
+                pPr.Append(new BiDi());
+            pPr.Append(new SpacingBetweenLines { Before = "80", After = "80" });
+            if (rtl && id != "CodeBlock")
+                pPr.Append(new Justification { Val = JustificationValues.Right });
             style.Append(pPr);
             string complexFont = id == "CodeBlock" ? "Consolas" : rtl ? "Tahoma" : "Calibri";
-            var rPr = new StyleRunProperties(
-                new RunFonts
+            var rPr = new StyleRunProperties();
+            rPr.Append(new RunFonts
                 {
                     Ascii = id == "CodeBlock" ? "Consolas" : "Calibri",
                     HighAnsi = id == "CodeBlock" ? "Consolas" : "Calibri",
                     ComplexScript = complexFont
-                },
-                new FontSize { Val = fontHalfPoints.ToString() },
-                new FontSizeComplexScript { Val = fontHalfPoints.ToString() });
-            if (rtl && id != "CodeBlock")
-                rPr.Append(new RightToLeftText(), new Languages { Bidi = "fa-IR" });
+                });
             if (bold) rPr.Append(new Bold(), new BoldComplexScript());
             if (italic) rPr.Append(new Italic(), new ItalicComplexScript());
             if (!string.IsNullOrEmpty(color)) rPr.Append(new DocumentFormat.OpenXml.Wordprocessing.Color { Val = color });
+            rPr.Append(new FontSize { Val = fontHalfPoints.ToString() });
+            rPr.Append(new FontSizeComplexScript { Val = fontHalfPoints.ToString() });
+            if (rtl && id != "CodeBlock")
+                rPr.Append(new Languages { Bidi = "fa-IR" });
             style.Append(rPr);
             return style;
         }
@@ -2251,8 +2379,8 @@ namespace PdfToWordConverter.Services
                 new TableCellProperties(new TableCellWidth { Width = "1666", Type = TableWidthUnitValues.Pct }),
                 new Paragraph(
                     new ParagraphProperties(
-                        new Justification { Val = align },
-                        new SpacingBetweenLines { Before = "0", After = "0" })));
+                        new SpacingBetweenLines { Before = "0", After = "0" },
+                        new Justification { Val = align })));
         }
 
         private static void AppendHeaderFooterText(TableCell cell, string text)
@@ -2262,7 +2390,16 @@ namespace PdfToWordConverter.Services
             bool rtl = IsDominantRtl(text, false);
             var pPr = paragraph.GetFirstChild<ParagraphProperties>() ?? paragraph.PrependChild(new ParagraphProperties());
             if (rtl && !pPr.Elements<BiDi>().Any())
-                pPr.Append(new BiDi());
+            {
+                var spacing = pPr.Elements<SpacingBetweenLines>().FirstOrDefault();
+                var justification = pPr.Elements<Justification>().FirstOrDefault();
+                if (spacing != null)
+                    pPr.InsertBefore(new BiDi(), spacing);
+                else if (justification != null)
+                    pPr.InsertBefore(new BiDi(), justification);
+                else
+                    pPr.Append(new BiDi());
+            }
             var block = new LayoutBlock
             {
                 Text = text,
@@ -2565,7 +2702,7 @@ namespace PdfToWordConverter.Services
                 return true;
 
             // Split RTL body lines that have significantly different right edges (different indents)
-            // â€” these are separate paragraphs not wrapped continuation lines.
+            // These are separate paragraphs, not wrapped continuation lines.
             bool prevRtl = ContainsArabicScript(previous.Text);
             bool nextRtl = ContainsArabicScript(next.Text);
             if (prevRtl && nextRtl && !previousCentered && !nextCentered && gap > medianHeight * 0.8)
@@ -2617,7 +2754,7 @@ namespace PdfToWordConverter.Services
             if (last == ',' || last == ';' || last == ':' || last == '-' || last == '\u2010' || last == '\u2011' || last == '\u2013') return true;
             // RTL/Arabic continuation punctuation (comma, semicolon)
             if (last == '\u060C' || last == '\u061B') return true;
-            // Do NOT use Arabic letter presence alone â€” that would match every RTL line
+            // Do not use Arabic letter presence alone; that would match every RTL line
             // and cause aggressive over-merging. Rely on gap/alignment checks instead.
             return false;
         }
@@ -2674,7 +2811,7 @@ namespace PdfToWordConverter.Services
             // Font size is the most reliable heading signal
             if (actualHeight > medianHeight * 1.25 && t.Length < 120) return true;
             if (spacingBefore > medianHeight * 1.4 && t.Length < 120 && !t.EndsWith(".")) return true;
-            // LTR uppercase heading detection â€” do NOT apply to RTL text (no case distinction)
+            // LTR uppercase heading detection should not apply to RTL text (no case distinction).
             bool hasRtl = ContainsArabicScript(t);
             if (!hasRtl)
             {
@@ -2905,9 +3042,9 @@ namespace PdfToWordConverter.Services
             if (group == null || group.Count == 0) return new List<LayoutLine>();
             bool groupRtl = IsDominantRtl(string.Join(" ", group.Select(l => l.Text)), false);
 
-            // Trust OCR source order (SourceIndex) â€” the Python script now delivers native_text
+            // Trust OCR source order (SourceIndex); the Python script now delivers native_text
             // spans already in correct logical Unicode order. Do NOT re-sort by x-position
-            // as that would reverse RTL text (rightmost span has the smallest Left for RTL).
+            // because RTL text must stay in Unicode logical order.
             var ordered = group.OrderBy(l => l.SourceIndex).ToList();
 
             // Split into chunks only where there is a large horizontal gap (multi-column lines).
@@ -3071,7 +3208,7 @@ namespace PdfToWordConverter.Services
             if (previousDirection == TextDirection.Neutral || nextDirection == TextDirection.Neutral) return true;
             if (previousDirection == nextDirection) return true;
             // In RTL documents, a line of Latin text (URLs, numbers, acronyms, contact info)
-            // is commonly embedded inside or between RTL paragraphs â€” treat as compatible.
+            // is commonly embedded inside or between RTL paragraphs; treat as compatible.
             if (documentRtl) return true;
             if (EndsLikeWrappedLine(previous.Text) || StartsLikeContinuation(next.Text)) return true;
             // If either line is mixed (contains both scripts), treat as compatible.
@@ -3092,20 +3229,41 @@ namespace PdfToWordConverter.Services
         {
             string safe = RemoveInvalidXmlChars(text ?? "").Replace('\u00A0', ' ');
             string cleaned = Regex.Replace(safe, @"[ \t]+", " ").Trim();
-            return NormalizeRtlExtractionOrder(cleaned);
+            cleaned = NormalizeArabicPersianGlyphs(cleaned);
+            return cleaned;
         }
 
-        // RTL text MUST NEVER be reversed or flipped.
-        // Persian/Dari/Pashto/Arabic text from OCR is in correct logical Unicode order.
-        // Word renders it via w:bidi + w:rtl OpenXML properties â€” no manual reversal needed.
-        private static string NormalizeRtlExtractionOrder(string text)
+        // PDF fonts frequently encode Arabic/Persian/Pashto text using "presentation form"
+        // glyph codepoints (Unicode blocks U+FB50-U+FDFF and U+FE70-U+FEFF) instead of the
+        // plain logical letters (U+0600-U+06FF). Those presentation-form codepoints are
+        // shaping-context glyphs (isolated/initial/medial/final forms) meant for rendering,
+        // not for storage or text processing. Left as-is, Word treats each one as a separate
+        // unrelated character, so letters inside a word never join up visually, and every
+        // later step that matches against plain Persian/Dari words (heading detection,
+        // known-word scoring, etc.) silently fails because the presentation-form spelling of
+        // a word is not the same string as its plain spelling. Normalizing with Unicode NFKC
+        // maps every presentation form back to its plain logical letter while preserving
+        // logical (not visual) order, and a few additional replacements normalize Arabic-style
+        // letters to their Persian/Dari equivalents (used throughout this textbook) and strip
+        // kashida/tatweel elongation marks that some PDF fonts insert purely for justification.
+        private static string NormalizeArabicPersianGlyphs(string text)
         {
-            return RtlTextService.ConvertVisualToLogicalByWordsSafely(text ?? "");
+            if (string.IsNullOrEmpty(text)) return text ?? "";
+            string normalized = text.Normalize(NormalizationForm.FormKC);
+            normalized = normalized.Replace("\u0640", ""); // tatweel/kashida (justification filler)
+            normalized = normalized
+                .Replace('\u064A', '\u06CC')  // Arabic yeh -> Persian/Dari yeh
+                .Replace('\u0649', '\u06CC')  // Alef maksura -> Persian/Dari yeh
+                .Replace('\u0643', '\u06A9'); // Arabic kaf -> Persian/Dari keheh
+            // Zero-width joiners left over from glyph substitution fonts add invisible breaks
+            // inside words; remove them so Word's text layout re-joins the letters normally.
+            normalized = normalized.Replace("\u200D", "");
+            return normalized;
         }
 
         private static int CountRtlWords(string text)
         {
-            return Regex.Matches(NormalizeRtlForScoring(text), @"[Ö-à£¿ï­-ï»¿]{2,}").Count;
+            return Regex.Matches(NormalizeRtlForScoring(text), @"[\u0590-\u08FF\uFB50-\uFEFF]{2,}").Count;
         }
 
         private static int ScoreLogicalRtlText(string text)
@@ -3117,19 +3275,19 @@ namespace PdfToWordConverter.Services
                 string word = match.Value;
                 if (RtlCommonWords.Contains(word))
                     score += word.Length <= 2 ? 2 : 5;
-                if (word.Contains("Ø§Ù„Ù„Ù‡"))
+                if (word.Contains("الله"))
                     score += 4;
-                if (word.Length >= 4 && word.StartsWith("Ø§Ù„", StringComparison.Ordinal))
+                if (word.Length >= 4 && word.StartsWith("ال", StringComparison.Ordinal))
                     score += 3;
-                if (word.Length >= 4 && (word.StartsWith("Ù…ÛŒ", StringComparison.Ordinal) || word.StartsWith("Ù†Ù…ÛŒ", StringComparison.Ordinal)))
+                if (word.Length >= 4 && (word.StartsWith("می", StringComparison.Ordinal) || word.StartsWith("نمی", StringComparison.Ordinal)))
                     score += 3;
-                if (word.Length >= 4 && (word.EndsWith("Ù‡Ø§", StringComparison.Ordinal) ||
-                                         word.EndsWith("Ù‡Ø§ÛŒ", StringComparison.Ordinal) ||
-                                         word.EndsWith("Ø§Ø³Øª", StringComparison.Ordinal) ||
-                                         word.EndsWith("Ø´Ø¯", StringComparison.Ordinal) ||
-                                         word.EndsWith("Ø´ÙˆØ¯", StringComparison.Ordinal) ||
-                                         word.EndsWith("Ú©Ø±Ø¯", StringComparison.Ordinal) ||
-                                         word.EndsWith("Ø§Ù†Ø¯", StringComparison.Ordinal)))
+                if (word.Length >= 4 && (word.EndsWith("ها", StringComparison.Ordinal) ||
+                                         word.EndsWith("های", StringComparison.Ordinal) ||
+                                         word.EndsWith("است", StringComparison.Ordinal) ||
+                                         word.EndsWith("شد", StringComparison.Ordinal) ||
+                                         word.EndsWith("شود", StringComparison.Ordinal) ||
+                                         word.EndsWith("کرد", StringComparison.Ordinal) ||
+                                         word.EndsWith("اند", StringComparison.Ordinal)))
                     score += 2;
             }
             return score;

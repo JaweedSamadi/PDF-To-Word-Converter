@@ -3,6 +3,8 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using Microsoft.Web.WebView2.Core;
+using PdfToWordConverter.Services;
 using PdfToWordConverter.ViewModels;
 
 namespace PdfToWordConverter.Views
@@ -11,6 +13,7 @@ namespace PdfToWordConverter.Views
     {
         private MainViewModel VM => DataContext as MainViewModel;
         private bool _syncingScroll;
+        private string _lastReaderNavigationUri = "";
 
         public MainWindow()
         {
@@ -25,7 +28,6 @@ namespace PdfToWordConverter.Views
                     _syncingScroll = true;
                     try
                     {
-                        ScrollToPage(ReaderPagesControl, ReaderScroll, page);
                         ScrollToPage(ConvertPagesControl, ConvertScroll, page);
                     }
                     finally
@@ -33,7 +35,18 @@ namespace PdfToWordConverter.Views
                         _syncingScroll = false;
                     }
                 };
+
+                VM.ReaderPageNavigationRequested += (page, uri) =>
+                {
+                    _ = NavigateReaderToUriAsync(page, uri);
+                };
             }
+
+            Loaded += (s, e) =>
+            {
+                if (VM != null && VM.HasFile)
+                    VM.NavigateReaderToPage(VM.SelectedReaderPageNumber);
+            };
         }
 
         private static void ScrollToPage(ItemsControl ctrl, ScrollViewer sv, int page)
@@ -61,16 +74,6 @@ namespace PdfToWordConverter.Views
             el.BringIntoView();
         }
 
-        private void ReaderScroll_Loaded(object sender, RoutedEventArgs e)
-        {
-            ApplyFitIfPossible(ReaderScroll);
-        }
-
-        private void ReaderScroll_SizeChanged(object sender, SizeChangedEventArgs e)
-        {
-            ApplyFitIfPossible(ReaderScroll);
-        }
-
         private void ConvertScroll_Loaded(object sender, RoutedEventArgs e)
         {
             ApplyFitIfPossible(ConvertScroll);
@@ -87,11 +90,6 @@ namespace PdfToWordConverter.Views
 
             // Reader opens in fit-width mode by default.
             VM.FitPageCommand?.Execute(scrollViewer.ActualWidth);
-        }
-
-        private void ReaderScroll_ScrollChanged(object sender, ScrollChangedEventArgs e)
-        {
-            UpdateCurrentPageFromScroll(ReaderPagesControl, ReaderScroll);
         }
 
         private void ConvertScroll_ScrollChanged(object sender, ScrollChangedEventArgs e)
@@ -139,11 +137,70 @@ namespace PdfToWordConverter.Views
                 VM.CurrentPage = bestPage;
         }
 
+        private async System.Threading.Tasks.Task NavigateReaderToUriAsync(int pageNumber, string uri)
+        {
+            if (ReaderWebView == null || string.IsNullOrWhiteSpace(uri))
+            {
+                ShowReaderMessage("Open a local PDF to use the selectable Reader.");
+                return;
+            }
+
+            try
+            {
+                await ReaderWebView.EnsureCoreWebView2Async();
+                ReaderWebViewMessage.Visibility = Visibility.Collapsed;
+                ReaderWebView.Visibility = Visibility.Visible;
+
+                LoggingService.Info("Reader WebView navigating: page " + pageNumber + ", uri " + uri);
+                if (IsSamePdfDifferentPage(_lastReaderNavigationUri, uri))
+                {
+                    ReaderWebView.CoreWebView2.Navigate("about:blank");
+                    await System.Threading.Tasks.Task.Delay(75);
+                }
+
+                ReaderWebView.CoreWebView2.Navigate(uri);
+                _lastReaderNavigationUri = uri;
+            }
+            catch (WebView2RuntimeNotFoundException)
+            {
+                ShowReaderMessage("WebView2 Runtime is required for the selectable PDF Reader. Please install Microsoft Edge WebView2 Runtime and reopen this PDF.");
+            }
+            catch (Exception ex)
+            {
+                ShowReaderMessage("The selectable PDF Reader could not be opened. WebView2 Runtime may need repair or installation. " + ex.Message);
+            }
+        }
+
+        private void ShowReaderMessage(string message)
+        {
+            if (ReaderWebViewMessageText != null)
+                ReaderWebViewMessageText.Text = message;
+            if (ReaderWebViewMessage != null)
+                ReaderWebViewMessage.Visibility = Visibility.Visible;
+            if (ReaderWebView != null)
+                ReaderWebView.Visibility = Visibility.Collapsed;
+        }
+
+        private static bool IsSamePdfDifferentPage(string previousUri, string nextUri)
+        {
+            if (string.IsNullOrWhiteSpace(previousUri) || string.IsNullOrWhiteSpace(nextUri))
+                return false;
+
+            return string.Equals(RemoveFragment(previousUri), RemoveFragment(nextUri), StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(previousUri, nextUri, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string RemoveFragment(string uri)
+        {
+            int index = uri.IndexOf('#');
+            return index >= 0 ? uri.Substring(0, index) : uri;
+        }
+
         // Full-screen preview: pass current pages + page number
         private void OpenFullScreen_Click(object sender, RoutedEventArgs e)
         {
             if (VM == null || VM.ReaderPages.Count == 0) return;
-            var win = new FullScreenPreviewWindow(VM.ReaderPages.ToList(), VM.CurrentPage, page => VM.CurrentPage = page);
+            var win = new FullScreenPreviewWindow(VM.ReaderPages.ToList(), VM.SelectedReaderPageNumber, page => VM.NavigateReaderToPage(page));
             win.ShowDialog();
         }
 

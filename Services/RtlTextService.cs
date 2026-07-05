@@ -9,38 +9,6 @@ namespace PdfToWordConverter.Services
 {
     public static class RtlTextService
     {
-        private static readonly HashSet<string> StrongStartWords = new HashSet<string>(StringComparer.Ordinal)
-        {
-            "بسم", "سلام", "این", "آن", "ما", "من", "شما", "او", "وی", "افغانستان", "کابل",
-            "الله", "الحمد", "محمد", "در", "به", "از", "برای"
-        };
-
-        private static readonly HashSet<string> StrongEndWords = new HashSet<string>(StringComparer.Ordinal)
-        {
-            "است", "هست", "بود", "باشد", "شد", "شود", "نیست", "گردد", "کرد", "اند", "همه"
-        };
-
-        private static readonly HashSet<string> WeakStartWords = new HashSet<string>(StringComparer.Ordinal)
-        {
-            "را", "ها", "های", "تر", "ترین", "است", "بود", "شد", "شود", "باشد"
-        };
-
-        private static readonly HashSet<string> KnownLogicalWords = new HashSet<string>(StringComparer.Ordinal)
-        {
-            "وزارت", "معارف", "زبان", "ادبیات", "درسی", "صنف", "دهم", "افغانستان", "وطن",
-            "سرود", "ملی", "کتاب", "درس", "فنی", "سلام", "این", "است", "بود", "شد",
-            "پشتو", "هزاره", "تاجک", "ترکمن", "بلوچ", "پامیر", "نورستانی", "قاموس",
-            "مضمون", "تعلیمی", "شمول", "فهرست", "حق", "نوم", "رهبر", "دی", "دری",
-            "کور", "عزت", "قهرمان", "بچی", "آسمان", "جاودان", "آسیا", "سینه", "واد",
-            "الله", "محمد", "ناشرین", "مؤلفان", "گروه", "مشخصات", "ناشران", "چاپ",
-            "سال", "فصل", "درس", "خواندن", "معلم", "دانش", "آموز", "افغان"
-        };
-
-        private static readonly HashSet<string> WeakEndWords = new HashSet<string>(StringComparer.Ordinal)
-        {
-            "به", "از", "در", "برای", "با", "و", "که", "یا", "تا"
-        };
-
         public static bool IsRtlChar(char c)
         {
             return (c >= '\u0590' && c <= '\u05FF') ||
@@ -123,7 +91,8 @@ namespace PdfToWordConverter.Services
             if (string.IsNullOrEmpty(text)) return text;
 
             string fixedText = NormalizeArabicPresentationForms(text)
-                .Replace("\u0640", ""); // tatweel/kashida
+                .Replace("\u0640", "")
+                .Replace("\u200D", "");
 
             RtlLanguage resolved = ResolveLanguage(fixedText, language);
             if (resolved == RtlLanguage.PersianDari ||
@@ -132,9 +101,9 @@ namespace PdfToWordConverter.Services
                 resolved == RtlLanguage.MixedEnglishRtl)
             {
                 fixedText = fixedText
-                    .Replace('\u064A', '\u06CC') // Arabic yeh -> Persian yeh
+                    .Replace('\u064A', '\u06CC')
                     .Replace('\u0649', '\u06CC')
-                    .Replace('\u0643', '\u06A9'); // Arabic kaf -> Persian kaf
+                    .Replace('\u0643', '\u06A9');
             }
             else if (resolved == RtlLanguage.Arabic)
             {
@@ -146,212 +115,35 @@ namespace PdfToWordConverter.Services
             return fixedText;
         }
 
-        public static bool ShouldApplyVisualToLogicalFix(string text)
-        {
-            // Do not reverse RTL text. Word BiDi formatting should handle direction.
-            return false;
-        }
-
-        public static string ConvertVisualToLogicalByWordsSafely(string text)
+        public static string NormalizeExtractedText(string text, RtlLanguage language, DigitMode digitMode)
         {
             if (string.IsNullOrEmpty(text)) return text ?? "";
-
-            return Regex.Replace(text, @"^.*$", match =>
-            {
-                string line = match.Value;
-                return ShouldApplyVisualToLogicalFixForLine(line) ? ReverseVisualRtlLine(line) : line;
-            }, RegexOptions.Multiline);
+            string normalized = FixCommonOcrMistakes(text, language);
+            return NormalizeDigits(normalized, digitMode);
         }
 
         public static string NormalizeForExport(string text, RtlLanguage language, DigitMode digitMode)
         {
-            if (string.IsNullOrEmpty(text)) return text ?? "";
-
-            string normalized = NormalizeArabicPresentationForms(text);
-            normalized = FixCommonOcrMistakes(normalized, language);
-
-            // Do not reverse RTL text. Word BiDi formatting should handle direction.
-            return NormalizeDigits(normalized, digitMode);
+            return NormalizeExtractedText(text, language, digitMode);
         }
 
-        private static bool ShouldApplyVisualToLogicalFixForLine(string line)
+        public static int CountLikelyReversedRtlLines(string text)
         {
-            string trimmed = (line ?? "").Trim();
-            if (trimmed.Length == 0 || !IsDominantRtl(trimmed)) return false;
-            if (ScoreLogicalWordOrder(trimmed) >= 4) return false;
-
-            string fixedLine = ReverseVisualRtlLine(trimmed);
-            if (fixedLine == trimmed) return false;
-
-            int originalKnown = CountSignificantKnownWords(trimmed);
-            int fixedKnown = CountSignificantKnownWords(fixedLine);
-            if (fixedKnown > originalKnown) return true;
-            if (originalKnown > 0) return false;
-
-            return ScoreLogicalWordOrder(fixedLine) > ScoreLogicalWordOrder(trimmed);
-        }
-
-        private static int CountSignificantKnownWords(string text)
-        {
+            if (string.IsNullOrWhiteSpace(text)) return 0;
+            var validator = new NativeTextQualityValidator();
             int count = 0;
-            foreach (string word in GetRtlWords(NormalizeForScoring(text)))
+            foreach (string raw in Regex.Split(text, "\r\n|\n|\r"))
             {
-                if (word.Length < 3) continue;
-                if (KnownLogicalWords.Contains(word))
-                    count++;
+                string line = string.IsNullOrWhiteSpace(raw) ? "" : raw.Trim();
+                if (line.Length == 0 || !IsDominantRtl(line)) continue;
+                if (validator.Evaluate(line).NeedsRepair) count++;
             }
             return count;
         }
 
-        private static int CountKnownLogicalWords(string text)
+        public static bool ContainsLikelyReversedRtlText(string text)
         {
-            return CountSignificantKnownWords(text);
-        }
-
-        private static string ReverseVisualRtlLine(string line)
-        {
-            if (string.IsNullOrEmpty(line)) return line ?? "";
-            if (!line.Any(IsAsciiLtrChar))
-                return ReverseString(line);
-
-            var result = new StringBuilder(line.Length);
-            var current = new StringBuilder();
-            bool? rtlRun = null;
-
-            for (int i = 0; i < line.Length; i++)
-            {
-                char c = line[i];
-                bool rtl = IsRtlChar(c);
-                bool ltr = IsAsciiLtrChar(c);
-
-                if (!rtl && !ltr)
-                {
-                    current.Append(c);
-                    continue;
-                }
-
-                bool runRtl = rtl;
-                if (rtlRun == null)
-                    rtlRun = runRtl;
-                else if (runRtl != rtlRun.Value)
-                {
-                    AppendVisualRun(result, rtlRun.Value, current);
-                    current.Clear();
-                    rtlRun = runRtl;
-                }
-
-                current.Append(c);
-            }
-
-            if (current.Length > 0)
-            {
-                if (rtlRun == null)
-                    result.Append(current);
-                else
-                    AppendVisualRun(result, rtlRun.Value, current);
-            }
-
-            return result.Length > 0 ? result.ToString() : ReverseString(line);
-        }
-
-        private static void AppendVisualRun(StringBuilder result, bool rtlRun, StringBuilder current)
-        {
-            string chunk = current.ToString();
-            result.Append(rtlRun ? ReverseString(chunk) : chunk);
-        }
-
-        private static bool IsAsciiLtrChar(char c)
-        {
-            if (c > 127) return false;
-            return char.IsLetterOrDigit(c) ||
-                   c == ':' || c == '.' || c == ',' || c == ';' || c == '!' || c == '?' ||
-                   c == '-' || c == '_' || c == '(' || c == ')' || c == '[' || c == ']' ||
-                   c == '{' || c == '}' || c == '@' || c == '#' || c == '%' || c == '/' ||
-                   c == '\\' || c == '|' || c == '\'' || c == '"';
-        }
-
-        private static string ReverseString(string text)
-        {
-            if (string.IsNullOrEmpty(text)) return text ?? "";
-            char[] chars = text.ToCharArray();
-            Array.Reverse(chars);
-            return new string(chars);
-        }
-
-        private static string ReverseWordsOnly(string line)
-        {
-            if (string.IsNullOrWhiteSpace(line)) return line ?? "";
-
-            int start = 0;
-            while (start < line.Length && char.IsWhiteSpace(line[start])) start++;
-            int end = line.Length;
-            while (end > start && char.IsWhiteSpace(line[end - 1])) end--;
-            if (start >= end) return line;
-
-            string prefix = line.Substring(0, start);
-            string suffix = line.Substring(end);
-            string core = line.Substring(start, end - start);
-            var words = core.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            if (words.Length < 2) return line;
-
-            Array.Reverse(words);
-            return prefix + string.Join(" ", words) + suffix;
-        }
-
-        private static int ScoreLogicalWordOrder(string text)
-        {
-            var words = GetRtlWords(NormalizeForScoring(text));
-            if (words.Count == 0) return 0;
-
-            int score = 0;
-            string first = words[0];
-            string last = words[words.Count - 1];
-
-            if (StrongStartWords.Contains(first)) score += 3;
-            if (StrongEndWords.Contains(last)) score += 3;
-            if (WeakStartWords.Contains(first)) score -= 3;
-            if (WeakEndWords.Contains(last)) score -= 3;
-            if (Regex.IsMatch(text.Trim(), @"^[\.,;:!\?؟،؛\)\]\}]+")) score -= 4;
-            if (Regex.IsMatch(text.Trim(), @"[\(\[\{]+$")) score -= 4;
-            if (Regex.IsMatch(text.Trim(), @"[\.,;:!\?؟،؛]$")) score += 1;
-
-            foreach (string word in words)
-            {
-                if (word.StartsWith("می", StringComparison.Ordinal) || word.StartsWith("نمی", StringComparison.Ordinal)) score += 1;
-                if (word.EndsWith("ها", StringComparison.Ordinal) ||
-                    word.EndsWith("های", StringComparison.Ordinal) ||
-                    word.EndsWith("تر", StringComparison.Ordinal) ||
-                    word.EndsWith("ترین", StringComparison.Ordinal))
-                    score += 1;
-            }
-
-            return score;
-        }
-
-        private static List<string> GetRtlWords(string text)
-        {
-            if (string.IsNullOrEmpty(text)) return new List<string>();
-            return Regex.Matches(text, @"[\u0590-\u08FF\uFB50-\uFEFF]{1,}")
-                .Cast<Match>()
-                .Select(m => m.Value)
-                .Where(w => w.Any(IsRtlChar))
-                .ToList();
-        }
-
-        private static IEnumerable<string> SplitLines(string text)
-        {
-            return Regex.Split(text ?? "", "\r\n|\n|\r");
-        }
-
-        private static string NormalizeForScoring(string text)
-        {
-            if (string.IsNullOrEmpty(text)) return "";
-            string s = NormalizeArabicPresentationForms(text)
-                .Replace('\u064A', '\u06CC')
-                .Replace('\u0649', '\u06CC')
-                .Replace('\u0643', '\u06A9')
-                .Replace("\u200C", "");
-            return Regex.Replace(s, @"[\u064B-\u065F\u0670\u0640]", "");
+            return CountLikelyReversedRtlLines(text) > 0;
         }
 
         private static int GetDigitValue(char c)
