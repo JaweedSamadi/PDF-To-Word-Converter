@@ -10,8 +10,8 @@ namespace PdfToWordConverter.Models
     public class AppSettings
     {
         public string TesseractDataPath  { get; set; } = @"C:\Program Files\Tesseract-OCR\tessdata";
-        public string DefaultDocumentLanguage { get; set; } = "Dari + Pashto + English";
-        public string DefaultOcrLanguage { get; set; } = "Dari / Pashto";
+        public string DefaultDocumentLanguage { get; set; } = "Auto Detect";
+        public string DefaultOcrLanguage { get; set; } = "Auto Detect";
         public bool   AutoDetectLanguage { get; set; } = false;
         public bool   UseSmartDetection  { get; set; } = true;
         public bool   PreserveLayout     { get; set; } = false;

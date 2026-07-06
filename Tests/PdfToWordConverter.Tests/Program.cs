@@ -25,6 +25,7 @@ namespace PdfToWordConverter.Tests
             {
                 TestOcrLanguageMapping,
                 TestSettingsNormalization,
+                TestMainViewModelDefaultsToAutoDetect,
                 TestDariRtlParagraph,
                 TestPashtoRtlParagraph,
                 TestMixedDariEnglishTerms,
@@ -43,6 +44,7 @@ namespace PdfToWordConverter.Tests
                 TestPashtoMapsToPusFasEng,
                 TestDariPashtoEnglishMapsToFasPusEng,
                 TestSearchablePdfAutoKeepsOcrOff,
+                TestEmptyDocumentLanguageDefaultsToAutoDetect,
                 TestSelectableTextHintKeepsAutoOcrOff,
                 TestScannedPdfPashtoUsesOcrAndPusFasEng,
                 TestMissingPashtoTessdataBlocksOcrClearly,
@@ -123,6 +125,7 @@ namespace PdfToWordConverter.Tests
 
         private static void TestSettingsNormalization()
         {
+            AssertEqual(OcrLanguageMapper.AutoDetect, new AppSettings().DefaultDocumentLanguage, "AppSettings default document language is Auto Detect");
             var settings = new AppSettings();
             AppSettingsManager.ApplyLines(settings, new[]
             {
@@ -145,6 +148,32 @@ namespace PdfToWordConverter.Tests
             Assert(lines.Any(x => x == "DigitMode=Convert to Arabic-Indic digits"), "Arabic digit mode normalizes");
             Assert(lines.Any(x => x == "ThemeMode=System"), "theme alias normalizes");
             Assert(lines.Any(x => x.StartsWith("LogFilePath=", StringComparison.Ordinal) && Path.IsPathRooted(x.Substring("LogFilePath=".Length))), "log path becomes rooted");
+        }
+
+        private static void TestMainViewModelDefaultsToAutoDetect()
+        {
+            var movedSettings = TemporarilyMoveSettingsFiles();
+            try
+            {
+                var vm = new MainViewModel();
+                AssertEqual(OcrLanguageMapper.AutoDetect, vm.SelectedDocumentLanguage, "new MainViewModel defaults to Auto Detect when no setting exists");
+                AssertSequence(
+                    new[]
+                    {
+                        OcrLanguageMapper.AutoDetect,
+                        OcrLanguageMapper.English,
+                        OcrLanguageMapper.PersianDari,
+                        OcrLanguageMapper.Pashto,
+                        OcrLanguageMapper.PersianDariPashtoEnglish
+                    },
+                    vm.DocumentLanguages.Select(x => x.Name),
+                    "document language buttons keep all visible options");
+                Assert(vm.DocumentLanguages.Any(x => x.Name == OcrLanguageMapper.AutoDetect && x.IsSelected), "Auto Detect quick button is selected by default");
+            }
+            finally
+            {
+                RestoreSettingsFiles(movedSettings);
+            }
         }
 
         private static void TestDariRtlParagraph()
@@ -439,6 +468,22 @@ namespace PdfToWordConverter.Tests
             Assert(!plan.UseOcr, "searchable PDF + Auto keeps OCR off");
             AssertEqual("", plan.TesseractLanguage, "searchable PDF + Auto does not choose tessdata");
             Assert(plan.IsRightToLeft, "Auto searchable PDF uses inspection RTL hint");
+        }
+
+        private static void TestEmptyDocumentLanguageDefaultsToAutoDetect()
+        {
+            var plan = new ConversionPlanResolver().Resolve(new ConversionRequest
+            {
+                InputPdfPath = "sample.pdf",
+                ConversionMode = ConversionMode.OcrScannedPdf,
+                DocumentLanguage = "",
+                Dpi = 300,
+                PreservePageBreaks = true
+            }, new PdfInspectionResult { PageCount = 1, IsLikelyScanned = true, HasNativeText = false, IsRightToLeftLikely = false });
+
+            AssertEqual("eng", plan.TesseractLanguage, "empty document language falls back to Auto Detect OCR language");
+            Assert(!plan.IsRightToLeft, "empty document language falls back to Auto Detect direction");
+            AssertEqual(RtlLanguage.English, plan.RtlLanguage, "empty document language falls back to Auto Detect RtlLanguage");
         }
 
         private static void TestSelectableTextHintKeepsAutoOcrOff()
@@ -1798,6 +1843,39 @@ namespace PdfToWordConverter.Tests
         private static void Assert(bool condition, string message)
         {
             if (!condition) throw new InvalidOperationException(message);
+        }
+
+        private static Tuple<string, string, List<Tuple<string, string>>> TemporarilyMoveSettingsFiles()
+        {
+            string previousOverride = Environment.GetEnvironmentVariable("PDF_TO_WORD_SETTINGS_DIR");
+            string temporaryDirectory = Path.Combine(Path.GetTempPath(), "PdfToWordConverter.Tests.Settings." + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temporaryDirectory);
+            Environment.SetEnvironmentVariable("PDF_TO_WORD_SETTINGS_DIR", temporaryDirectory);
+
+            var moved = new List<Tuple<string, string>>();
+            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "appsettings.txt");
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                string backup = path + ".testbak." + Guid.NewGuid().ToString("N");
+                File.Move(path, backup);
+                moved.Add(Tuple.Create(path, backup));
+            }
+            return Tuple.Create(previousOverride, temporaryDirectory, moved);
+        }
+
+        private static void RestoreSettingsFiles(Tuple<string, string, List<Tuple<string, string>>> state)
+        {
+            if (state == null) return;
+            foreach (var item in state.Item3.AsEnumerable().Reverse())
+            {
+                if (File.Exists(item.Item1))
+                    File.Delete(item.Item1);
+                if (File.Exists(item.Item2))
+                    File.Move(item.Item2, item.Item1);
+            }
+            Environment.SetEnvironmentVariable("PDF_TO_WORD_SETTINGS_DIR", state.Item1);
+            if (!string.IsNullOrWhiteSpace(state.Item2) && Directory.Exists(state.Item2))
+                Directory.Delete(state.Item2, true);
         }
 
         private static void AssertEqual<T>(T expected, T actual, string message)

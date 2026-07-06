@@ -181,7 +181,7 @@ namespace PdfToWordConverter.ViewModels
         private string _pdfInfo = "No file loaded";
         public string PdfInfo { get { return _pdfInfo; } set { SetProperty(ref _pdfInfo, value); } }
 
-        private string _selectedDocumentLanguage = OcrLanguageMapper.PersianDariPashtoEnglish;
+        private string _selectedDocumentLanguage = OcrLanguageMapper.AutoDetect;
         public string SelectedDocumentLanguage
         {
             get { return _selectedDocumentLanguage; }
@@ -373,7 +373,7 @@ namespace PdfToWordConverter.ViewModels
                 ? _settings.DefaultOcrLanguage
                 : _settings.DefaultDocumentLanguage;
             _selectedDocumentLanguage = string.IsNullOrWhiteSpace(persistedDocumentLanguage)
-                ? OcrLanguageMapper.PersianDariPashtoEnglish
+                ? OcrLanguageMapper.AutoDetect
                 : NormalizeVisibleDocumentLanguage(persistedDocumentLanguage);
             _autoDetect = _settings.AutoDetectLanguage;
             _smartDetect = _settings.UseSmartDetection;

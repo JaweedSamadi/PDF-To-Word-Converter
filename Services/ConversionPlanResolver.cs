@@ -83,7 +83,7 @@ namespace PdfToWordConverter.Services
 
         private static string NormalizeLanguage(string language)
         {
-            if (string.IsNullOrWhiteSpace(language)) return OcrLanguageMapper.PersianDariPashtoEnglish;
+            if (string.IsNullOrWhiteSpace(language)) return OcrLanguageMapper.AutoDetect;
             string normalized = OcrLanguageMapper.NormalizeDisplayLanguage(language);
             if (normalized == OcrLanguageMapper.Arabic || normalized == OcrLanguageMapper.ArabicEnglish)
                 return OcrLanguageMapper.PersianDariPashtoEnglish;

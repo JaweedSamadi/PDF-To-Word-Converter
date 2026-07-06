@@ -4,7 +4,7 @@
 # Do not commit appsettings.txt because it may contain personal Windows paths.
 
 TesseractDataPath=C:\Program Files\Tesseract-OCR\tessdata
-DefaultDocumentLanguage=Dari + Pashto + English
+DefaultDocumentLanguage=Auto Detect
 AutoDetectLanguage=False
 UseSmartDetection=True
 PreserveLayout=False

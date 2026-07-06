@@ -15,6 +15,9 @@ namespace PdfToWordConverter.Services
         {
             get
             {
+                string overrideDirectory = Environment.GetEnvironmentVariable("PDF_TO_WORD_SETTINGS_DIR");
+                if (!string.IsNullOrWhiteSpace(overrideDirectory))
+                    return overrideDirectory;
                 string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 if (string.IsNullOrWhiteSpace(root))
                     root = AppDomain.CurrentDomain.BaseDirectory;
@@ -210,7 +213,7 @@ namespace PdfToWordConverter.Services
             if (settings.RenderDpi < 150 || settings.RenderDpi > 400)
                 settings.RenderDpi = 300;
             if (string.IsNullOrWhiteSpace(settings.DefaultOcrLanguage))
-                settings.DefaultOcrLanguage = "Auto Detect";
+                settings.DefaultOcrLanguage = OcrLanguageMapper.AutoDetect;
             if (string.IsNullOrWhiteSpace(settings.DefaultDocumentLanguage))
                 settings.DefaultDocumentLanguage = settings.DefaultOcrLanguage;
             settings.DefaultDocumentLanguage = NormalizeDocumentLanguage(settings.DefaultDocumentLanguage);
