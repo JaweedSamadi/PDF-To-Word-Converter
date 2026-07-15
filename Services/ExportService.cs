@@ -42,6 +42,22 @@ namespace PdfToWordConverter.Services
             "برای", "در", "به", "از", "با", "را", "که", "یک", "یا", "تا", "و", "نیز", "هر",
             "های", "ها", "تر", "ترین"
         };
+
+        public sealed class OcrWordLayoutSaveResult
+        {
+            public int PagesWritten { get; set; }
+            public int LinesWritten { get; set; }
+            public int LayoutLines { get; set; }
+            public int OriginalPages { get; set; }
+            public int WordPagesExpected { get; set; }
+            public string PageFitScale { get; set; } = "1.00";
+            public int OverflowLines { get; set; }
+            public int ExtraPagesCreated { get; set; }
+            public bool BoundingBoxesAvailable { get; set; }
+            public bool BoundingBoxesUsed { get; set; }
+            public string LayoutMode { get; set; } = "LinePreservingFallback";
+        }
+
         public Task SaveAsWordAsync(string text, string savePath, bool rtl, bool preservePageBreaks, CancellationToken ct)
         {
             return Task.Run(() =>
@@ -77,6 +93,566 @@ namespace PdfToWordConverter.Services
                     main.Document.Save();
                 }
             }, ct);
+        }
+
+        public Task<OcrWordLayoutSaveResult> SaveOcrLinePreservingWordAsync(
+            string pdfPath,
+            IList<OcrPageResult> pages,
+            string fallbackText,
+            string savePath,
+            bool rtl,
+            bool preservePageBreaks,
+            CancellationToken ct)
+        {
+            return Task.Run(() =>
+            {
+                ct.ThrowIfCancellationRequested();
+                var orderedPages = NormalizeOcrPagesForWord(pages, fallbackText);
+                var metrics = BuildOcrPageMetrics(pdfPath, orderedPages.Count);
+                var result = new OcrWordLayoutSaveResult
+                {
+                    PagesWritten = orderedPages.Count,
+                    OriginalPages = orderedPages.Count,
+                    WordPagesExpected = orderedPages.Count,
+                    BoundingBoxesAvailable = orderedPages.Any(p => HasUsableOcrLayout(p == null ? null : p.Layout)),
+                    BoundingBoxesUsed = false,
+                    LayoutMode = "LinePreservingFallback"
+                };
+                double minPageFitScale = 1.0;
+
+                using (var doc = WordprocessingDocument.Create(savePath, WordprocessingDocumentType.Document))
+                {
+                    var main = doc.AddMainDocumentPart();
+                    main.Document = new Document(new Body());
+                    BuildStyles(main, rtl);
+                    BuildDocumentSettings(main, rtl);
+                    BuildNumbering(main);
+
+                    var body = main.Document.Body;
+                    for (int pageIndex = 0; pageIndex < orderedPages.Count; pageIndex++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var page = orderedPages[pageIndex];
+                        var pageMetrics = metrics[Math.Min(pageIndex, metrics.Count - 1)];
+                        var layoutLines = GetUsableOcrLayoutLines(page == null ? null : page.Layout).ToList();
+                        if (layoutLines.Count > 0)
+                        {
+                            result.BoundingBoxesUsed = true;
+                            result.LayoutLines += layoutLines.Count;
+                            var pageFit = BuildOcrPageFit(layoutLines, page == null ? null : page.Layout, pageMetrics);
+                            minPageFitScale = Math.Min(minPageFitScale, pageFit.Scale);
+                            result.OverflowLines += pageFit.OverflowLines;
+                            result.ExtraPagesCreated += pageFit.ExtraPagesCreated;
+                            int previousBottomTwips = -1;
+                            foreach (var line in layoutLines)
+                            {
+                                AppendOcrLayoutLineParagraph(body, line, page == null ? null : page.Layout, rtl, pageMetrics, pageFit, ref previousBottomTwips);
+                                result.LinesWritten++;
+                            }
+                        }
+                        else
+                        {
+                            var lines = SplitOcrLines(page == null ? "" : page.Text).ToList();
+                            if (lines.Count == 0)
+                                lines.Add("");
+
+                            foreach (string line in lines)
+                            {
+                                AppendOcrLineParagraph(body, line, rtl, pageMetrics);
+                                result.LinesWritten++;
+                            }
+                        }
+
+                        if (pageIndex < orderedPages.Count - 1)
+                            AppendOcrSectionBreak(body, pageMetrics, rtl);
+                    }
+
+                    AppendSectionProps(body, metrics[Math.Min(Math.Max(0, orderedPages.Count - 1), metrics.Count - 1)], main, new HeaderFooterInfo(), rtl);
+                    main.Document.Save();
+                }
+
+                result.LayoutMode = result.BoundingBoxesUsed ? "BoundingBoxLines" : "LinePreservingFallback";
+                result.PageFitScale = minPageFitScale.ToString("F2", CultureInfo.InvariantCulture);
+                return result;
+            }, ct);
+        }
+
+        private static List<OcrPageResult> NormalizeOcrPagesForWord(IList<OcrPageResult> pages, string fallbackText)
+        {
+            var orderedPages = pages == null
+                ? new List<OcrPageResult>()
+                : pages.OrderBy(p => p == null || p.PageNumber <= 0 ? int.MaxValue : p.PageNumber).ToList();
+            var fallbackPages = SplitOcrFallbackPages(fallbackText);
+
+            if (fallbackPages.Count > 0 && (orderedPages.Count == 0 || fallbackPages.Count == orderedPages.Count))
+            {
+                var normalized = new List<OcrPageResult>();
+                for (int i = 0; i < fallbackPages.Count; i++)
+                {
+                    var source = i < orderedPages.Count ? orderedPages[i] : null;
+                    normalized.Add(new OcrPageResult
+                    {
+                        PageNumber = source == null || source.PageNumber <= 0 ? i + 1 : source.PageNumber,
+                        Text = fallbackPages[i] ?? "",
+                        Confidence = source == null ? 0 : source.Confidence,
+                        LanguageUsed = source == null ? "" : source.LanguageUsed,
+                        IsRtl = source != null && source.IsRtl,
+                        Warnings = source == null || source.Warnings == null ? new List<string>() : source.Warnings.ToList(),
+                        Layout = CloneOcrLayoutForWord(source == null ? null : source.Layout, fallbackPages[i])
+                    });
+                }
+                return normalized;
+            }
+
+            if (orderedPages.Count > 0)
+            {
+                return orderedPages.Select((page, index) => new OcrPageResult
+                {
+                    PageNumber = page == null || page.PageNumber <= 0 ? index + 1 : page.PageNumber,
+                    Text = page == null ? "" : page.Text ?? "",
+                    Confidence = page == null ? 0 : page.Confidence,
+                    LanguageUsed = page == null ? "" : page.LanguageUsed,
+                    IsRtl = page != null && page.IsRtl,
+                    Warnings = page == null || page.Warnings == null ? new List<string>() : page.Warnings.ToList(),
+                    Layout = CloneOcrLayoutForWord(page == null ? null : page.Layout, page == null ? "" : page.Text)
+                }).ToList();
+            }
+
+            if (fallbackPages.Count > 0)
+            {
+                return fallbackPages.Select((text, index) => new OcrPageResult
+                {
+                    PageNumber = index + 1,
+                    Text = text ?? ""
+                }).ToList();
+            }
+
+            return new List<OcrPageResult> { new OcrPageResult { PageNumber = 1, Text = "" } };
+        }
+
+        private static OcrPageLayout CloneOcrLayoutForWord(OcrPageLayout source, string fallbackPageText)
+        {
+            if (source == null || source.Lines == null || source.Lines.Count == 0)
+                return null;
+
+            var fallbackLines = SplitOcrLines(fallbackPageText)
+                .Where(line => !string.IsNullOrWhiteSpace(line))
+                .ToList();
+            bool canUseFallbackText = fallbackLines.Count == source.Lines.Count;
+
+            var layout = new OcrPageLayout
+            {
+                PageNumber = source.PageNumber,
+                PageWidth = source.PageWidth,
+                PageHeight = source.PageHeight,
+                Lines = new List<OcrLayoutLine>()
+            };
+
+            int index = 0;
+            foreach (var line in source.Lines)
+            {
+                if (line == null)
+                    continue;
+                string text = canUseFallbackText && index < fallbackLines.Count
+                    ? fallbackLines[index]
+                    : line.Text ?? "";
+                layout.Lines.Add(new OcrLayoutLine
+                {
+                    Text = text,
+                    X = line.X,
+                    Y = line.Y,
+                    Width = line.Width,
+                    Height = line.Height,
+                    Confidence = line.Confidence,
+                    IsRtl = IsDominantRtl(text, line.IsRtl)
+                });
+                index++;
+            }
+
+            return layout;
+        }
+
+        private static bool HasUsableOcrLayout(OcrPageLayout layout)
+        {
+            return GetUsableOcrLayoutLines(layout).Any();
+        }
+
+        private static IEnumerable<OcrLayoutLine> GetUsableOcrLayoutLines(OcrPageLayout layout)
+        {
+            if (layout == null || layout.PageWidth <= 0 || layout.PageHeight <= 0 || layout.Lines == null)
+                yield break;
+
+            foreach (var line in layout.Lines.OrderBy(l => l == null ? double.MaxValue : l.Y).ThenBy(l => l == null ? double.MaxValue : l.X))
+            {
+                if (line == null || string.IsNullOrWhiteSpace(line.Text) || line.Width <= 0 || line.Height <= 0)
+                    continue;
+                yield return line;
+            }
+        }
+
+        private static List<string> SplitOcrFallbackPages(string text)
+        {
+            var result = new List<string>();
+            if (string.IsNullOrEmpty(text))
+                return result;
+
+            string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+            var matches = Regex.Matches(normalized, @"(?im)^\s*-{3,}\s*Page\s+\d+(?:\s*:\s*OCR failed)?\s*-{3,}\s*$");
+            if (matches.Count == 0)
+            {
+                result.Add(normalized);
+                return result;
+            }
+
+            for (int i = 0; i < matches.Count; i++)
+            {
+                int start = matches[i].Index + matches[i].Length;
+                if (start < normalized.Length && normalized[start] == '\n')
+                    start++;
+                int end = (i + 1 < matches.Count) ? matches[i + 1].Index : normalized.Length;
+                string pageText = normalized.Substring(start, Math.Max(0, end - start));
+                if (pageText.EndsWith("\n", StringComparison.Ordinal))
+                    pageText = pageText.Substring(0, pageText.Length - 1);
+                result.Add(pageText);
+            }
+
+            return result;
+        }
+
+        private static List<PageLayoutMetrics> BuildOcrPageMetrics(string pdfPath, int expectedPages)
+        {
+            var metrics = new List<PageLayoutMetrics>();
+            if (!string.IsNullOrWhiteSpace(pdfPath) && File.Exists(pdfPath))
+            {
+                try
+                {
+                    using (var document = PdfDocument.Load(pdfPath))
+                    {
+                        for (int i = 0; i < document.PageCount; i++)
+                        {
+                            var size = document.PageSizes[i];
+                            metrics.Add(PageLayoutMetrics.FromPoints(size.Width, size.Height, 18, 18, 18, 18));
+                        }
+                    }
+                }
+                catch
+                {
+                    metrics.Clear();
+                }
+            }
+
+            int targetCount = Math.Max(1, expectedPages);
+            while (metrics.Count < targetCount)
+                metrics.Add(PageLayoutMetrics.FromPoints(612, 792, 18, 18, 18, 18));
+            return metrics;
+        }
+
+        private static IEnumerable<string> SplitOcrLines(string text)
+        {
+            if (text == null)
+                yield break;
+
+            string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+            foreach (string line in normalized.Split('\n'))
+                yield return line;
+        }
+
+        private static OcrPageFitInfo BuildOcrPageFit(IList<OcrLayoutLine> lines, OcrPageLayout layout, PageLayoutMetrics metrics)
+        {
+            int contentHeight = metrics == null
+                ? DefaultPageHeightTwips - 720
+                : Math.Max(720, metrics.PageHeightTwips - metrics.TopMarginTwips - metrics.BottomMarginTwips);
+            var fit = new OcrPageFitInfo
+            {
+                ContentHeightTwips = contentHeight,
+                Scale = 1.0
+            };
+            if (lines == null || lines.Count == 0 || layout == null || layout.PageHeight <= 0 || metrics == null)
+                return fit;
+
+            double pageScale = contentHeight / layout.PageHeight;
+            double scale = 1.0;
+            List<OcrLineFit> prepared = null;
+            OcrFlowEstimate estimate = null;
+
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                prepared = PrepareOcrLineFits(lines, pageScale, scale, contentHeight);
+                estimate = EstimateOcrFlow(prepared, contentHeight);
+                if (estimate.OverflowLines == 0)
+                    break;
+
+                if (estimate.EstimatedBottomTwips <= 0)
+                    break;
+
+                double nextScale = scale * contentHeight / estimate.EstimatedBottomTwips * 0.98;
+                if (nextScale >= scale - 0.005)
+                    nextScale = scale * 0.94;
+                scale = Math.Max(0.72, nextScale);
+                if (Math.Abs(scale - fit.Scale) < 0.001 && scale <= 0.721)
+                    break;
+                fit.Scale = scale;
+            }
+
+            prepared = prepared ?? PrepareOcrLineFits(lines, pageScale, scale, contentHeight);
+            estimate = estimate ?? EstimateOcrFlow(prepared, contentHeight);
+            foreach (var item in prepared)
+                fit.Lines[item.Line] = item;
+            fit.Scale = scale;
+            fit.OverflowLines = estimate.OverflowLines;
+            fit.ExtraPagesCreated = estimate.EstimatedBottomTwips <= contentHeight
+                ? 0
+                : Math.Max(0, (int)Math.Ceiling(estimate.EstimatedBottomTwips / (double)Math.Max(1, contentHeight)) - 1);
+            return fit;
+        }
+
+        private static List<OcrLineFit> PrepareOcrLineFits(IList<OcrLayoutLine> lines, double pageScale, double fitScale, int contentHeightTwips)
+        {
+            var result = new List<OcrLineFit>();
+            foreach (var line in lines.OrderBy(l => l == null ? double.MaxValue : l.Y).ThenBy(l => l == null ? double.MaxValue : l.X))
+            {
+                if (line == null)
+                    continue;
+
+                int lineHeight = ClampTwips((int)Math.Round(Math.Max(1, line.Height) * pageScale * fitScale), 180, 480);
+                int maxTop = Math.Max(0, contentHeightTwips - lineHeight);
+                int top = ClampTwips((int)Math.Round(Math.Max(0, line.Y) * pageScale * fitScale), 0, maxTop);
+                result.Add(new OcrLineFit
+                {
+                    Line = line,
+                    TopTwips = top,
+                    HeightTwips = lineHeight
+                });
+            }
+            return result;
+        }
+
+        private static OcrFlowEstimate EstimateOcrFlow(IList<OcrLineFit> lines, int contentHeightTwips)
+        {
+            int previousBottom = 0;
+            int overflowLines = 0;
+            if (lines != null)
+            {
+                foreach (var line in lines)
+                {
+                    int before = Math.Max(0, line.TopTwips - previousBottom);
+                    int actualBottom = previousBottom + before + line.HeightTwips;
+                    if (actualBottom > contentHeightTwips)
+                        overflowLines++;
+                    previousBottom = actualBottom;
+                }
+            }
+
+            return new OcrFlowEstimate
+            {
+                EstimatedBottomTwips = previousBottom,
+                OverflowLines = overflowLines
+            };
+        }
+
+        private static void AppendOcrLayoutLineParagraph(
+            Body body,
+            OcrLayoutLine line,
+            OcrPageLayout layout,
+            bool documentRtl,
+            PageLayoutMetrics metrics,
+            OcrPageFitInfo pageFit,
+            ref int previousBottomTwips)
+        {
+            string text = RemoveInvalidXmlChars(line == null ? "" : line.Text ?? "").Replace('\u00A0', ' ');
+            bool lineRtl = IsDominantRtl(text, documentRtl || (line != null && line.IsRtl));
+            var paragraph = new Paragraph();
+            var paragraphProperties = new ParagraphProperties();
+            if (lineRtl)
+                paragraphProperties.Append(new BiDi());
+
+            OcrLineFit lineFit = null;
+            if (pageFit != null && line != null)
+                pageFit.Lines.TryGetValue(line, out lineFit);
+            int yTwips = lineFit == null ? ScaleOcrYToTwips(line == null ? 0 : line.Y, layout, metrics, pageFit) : lineFit.TopTwips;
+            int lineHeightTwips = lineFit == null
+                ? ClampTwips(ScaleOcrHeightToTwips(line == null ? 0 : line.Height, layout, metrics, pageFit), 180, 480)
+                : lineFit.HeightTwips;
+            int beforeTwips = previousBottomTwips < 0
+                ? yTwips
+                : yTwips - previousBottomTwips;
+            int maxBeforeTwips = pageFit == null
+                ? Math.Max(720, metrics.PageHeightTwips - metrics.TopMarginTwips - metrics.BottomMarginTwips)
+                : pageFit.ContentHeightTwips;
+            beforeTwips = ClampTwips(beforeTwips, 0, maxBeforeTwips);
+
+            paragraphProperties.Append(new SpacingBetweenLines
+            {
+                Before = beforeTwips.ToString(CultureInfo.InvariantCulture),
+                After = "0",
+                Line = lineHeightTwips.ToString(CultureInfo.InvariantCulture),
+                LineRule = LineSpacingRuleValues.Exact
+            });
+
+            int indent = EstimateOcrLineIndentTwips(line, layout, metrics, lineRtl);
+            if (indent > 0)
+            {
+                if (lineRtl)
+                    paragraphProperties.Append(new Indentation { Right = indent.ToString(CultureInfo.InvariantCulture) });
+                else
+                    paragraphProperties.Append(new Indentation { Left = indent.ToString(CultureInfo.InvariantCulture) });
+            }
+
+            paragraphProperties.Append(new Justification { Val = lineRtl ? JustificationValues.Right : JustificationValues.Left });
+            if (lineRtl)
+                paragraphProperties.Append(new ParagraphMarkRunProperties(new RightToLeftText()));
+            paragraph.Append(paragraphProperties);
+
+            var runProperties = new RunProperties();
+            runProperties.Append(new RunFonts
+            {
+                Ascii = lineRtl ? "Tahoma" : "Consolas",
+                HighAnsi = lineRtl ? "Tahoma" : "Consolas",
+                ComplexScript = lineRtl ? "Tahoma" : "Consolas"
+            });
+            runProperties.Append(new FontSize { Val = "18" });
+            runProperties.Append(new FontSizeComplexScript { Val = "18" });
+            if (lineRtl)
+                runProperties.Append(new RightToLeftText());
+            runProperties.Append(new Languages { Val = "en-US", Bidi = lineRtl ? "fa-IR" : "en-US" });
+
+            paragraph.Append(new Run(runProperties, new Text(text) { Space = SpaceProcessingModeValues.Preserve }));
+            body.Append(paragraph);
+
+            int bottomTwips = yTwips + lineHeightTwips;
+            previousBottomTwips = Math.Max(previousBottomTwips, bottomTwips);
+        }
+
+        private static int EstimateOcrLineIndentTwips(OcrLayoutLine line, OcrPageLayout layout, PageLayoutMetrics metrics, bool rtl)
+        {
+            if (line == null || layout == null || metrics == null || layout.PageWidth <= 0)
+                return 0;
+
+            double scale = metrics.ContentWidthTwips / layout.PageWidth;
+            int rawIndent;
+            if (rtl)
+            {
+                rawIndent = (int)Math.Round(Math.Max(0, layout.PageWidth - line.X - line.Width) * scale);
+            }
+            else
+            {
+                rawIndent = (int)Math.Round(Math.Max(0, line.X) * scale);
+            }
+
+            return ClampTwips(rawIndent, 0, Math.Max(0, metrics.ContentWidthTwips - 360));
+        }
+
+        private static int ScaleOcrYToTwips(double y, OcrPageLayout layout, PageLayoutMetrics metrics, OcrPageFitInfo pageFit)
+        {
+            if (layout == null || metrics == null || layout.PageHeight <= 0)
+                return 0;
+            int contentHeight = pageFit == null
+                ? Math.Max(720, metrics.PageHeightTwips - metrics.TopMarginTwips - metrics.BottomMarginTwips)
+                : pageFit.ContentHeightTwips;
+            double scale = contentHeight / layout.PageHeight * (pageFit == null ? 1.0 : pageFit.Scale);
+            return ClampTwips((int)Math.Round(Math.Max(0, y) * scale), 0, contentHeight);
+        }
+
+        private static int ScaleOcrHeightToTwips(double height, OcrPageLayout layout, PageLayoutMetrics metrics, OcrPageFitInfo pageFit)
+        {
+            if (layout == null || metrics == null || layout.PageHeight <= 0)
+                return 240;
+            int contentHeight = pageFit == null
+                ? Math.Max(720, metrics.PageHeightTwips - metrics.TopMarginTwips - metrics.BottomMarginTwips)
+                : pageFit.ContentHeightTwips;
+            double scale = contentHeight / layout.PageHeight * (pageFit == null ? 1.0 : pageFit.Scale);
+            return (int)Math.Round(Math.Max(1, height) * scale);
+        }
+
+        private static void AppendOcrLineParagraph(Body body, string line, bool documentRtl, PageLayoutMetrics metrics)
+        {
+            string text = ExpandTabs(RemoveInvalidXmlChars(line ?? "").Replace('\u00A0', ' '));
+            bool lineRtl = IsDominantRtl(text, documentRtl);
+            var paragraph = new Paragraph();
+            var paragraphProperties = new ParagraphProperties();
+            if (lineRtl)
+                paragraphProperties.Append(new BiDi());
+            paragraphProperties.Append(new SpacingBetweenLines
+            {
+                Before = "0",
+                After = "0",
+                Line = "240",
+                LineRule = LineSpacingRuleValues.Auto
+            });
+
+            int leadingSpaces = CountLeadingLayoutSpaces(text);
+            if (leadingSpaces > 0)
+            {
+                int maxIndent = Math.Max(720, metrics == null ? 9360 : metrics.ContentWidthTwips / 2);
+                int indent = Math.Min(maxIndent, leadingSpaces * 90);
+                if (lineRtl)
+                    paragraphProperties.Append(new Indentation { Right = indent.ToString() });
+                else
+                    paragraphProperties.Append(new Indentation { Left = indent.ToString() });
+            }
+
+            paragraphProperties.Append(new Justification { Val = lineRtl ? JustificationValues.Right : JustificationValues.Left });
+            if (lineRtl)
+                paragraphProperties.Append(new ParagraphMarkRunProperties(new RightToLeftText()));
+            paragraph.Append(paragraphProperties);
+
+            var runProperties = new RunProperties();
+            runProperties.Append(new RunFonts
+            {
+                Ascii = lineRtl ? "Tahoma" : "Consolas",
+                HighAnsi = lineRtl ? "Tahoma" : "Consolas",
+                ComplexScript = lineRtl ? "Tahoma" : "Consolas"
+            });
+            runProperties.Append(new FontSize { Val = "20" });
+            runProperties.Append(new FontSizeComplexScript { Val = "20" });
+            if (lineRtl)
+                runProperties.Append(new RightToLeftText());
+            runProperties.Append(new Languages { Val = "en-US", Bidi = lineRtl ? "fa-IR" : "en-US" });
+
+            paragraph.Append(new Run(runProperties, new Text(text) { Space = SpaceProcessingModeValues.Preserve }));
+            body.Append(paragraph);
+        }
+
+        private static void AppendOcrSectionBreak(Body body, PageLayoutMetrics metrics, bool rtl)
+        {
+            var section = new SectionProperties(
+                new SectionType { Val = SectionMarkValues.NextPage },
+                new PageSize { Width = (UInt32Value)(uint)metrics.PageWidthTwips, Height = (UInt32Value)(uint)metrics.PageHeightTwips },
+                new PageMargin
+                {
+                    Top = metrics.TopMarginTwips,
+                    Right = (UInt32Value)(uint)metrics.RightMarginTwips,
+                    Bottom = metrics.BottomMarginTwips,
+                    Left = (UInt32Value)(uint)metrics.LeftMarginTwips,
+                    Header = 360,
+                    Footer = 360,
+                    Gutter = 0
+                });
+            if (rtl)
+                section.Append(new BiDi());
+            body.Append(new Paragraph(new ParagraphProperties(section)));
+        }
+
+        private static string ExpandTabs(string text)
+        {
+            if (string.IsNullOrEmpty(text) || text.IndexOf('\t') < 0)
+                return text ?? "";
+            return text.Replace("\t", "    ");
+        }
+
+        private static int CountLeadingLayoutSpaces(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return 0;
+            int count = 0;
+            foreach (char c in text)
+            {
+                if (c == ' ')
+                    count++;
+                else
+                    break;
+            }
+            return Math.Min(count, 80);
         }
 
         public Task SaveRealWordAsync(string pdfPath, string savePath, bool rtl, bool preservePageBreaks, IProgress<int> progress, CancellationToken ct)
@@ -3380,6 +3956,28 @@ namespace PdfToWordConverter.Services
         {
             public string Text { get; set; }
             public bool IsRtl { get; set; }
+        }
+
+        private sealed class OcrPageFitInfo
+        {
+            public int ContentHeightTwips { get; set; }
+            public double Scale { get; set; } = 1.0;
+            public int OverflowLines { get; set; }
+            public int ExtraPagesCreated { get; set; }
+            public Dictionary<OcrLayoutLine, OcrLineFit> Lines { get; } = new Dictionary<OcrLayoutLine, OcrLineFit>();
+        }
+
+        private sealed class OcrLineFit
+        {
+            public OcrLayoutLine Line { get; set; }
+            public int TopTwips { get; set; }
+            public int HeightTwips { get; set; }
+        }
+
+        private sealed class OcrFlowEstimate
+        {
+            public int EstimatedBottomTwips { get; set; }
+            public int OverflowLines { get; set; }
         }
 
         private sealed class LayoutLine

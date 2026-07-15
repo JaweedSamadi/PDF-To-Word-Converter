@@ -254,7 +254,9 @@ namespace PdfToWordConverter.Services
             if (string.IsNullOrWhiteSpace(input))
                 throw new ArgumentException("Enter pages or a page range.");
 
-            foreach (var raw in input.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+            string normalizedInput = NormalizePageSelectionInput(input);
+
+            foreach (var raw in normalizedInput.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 var token = raw.Trim();
                 if (string.Equals(token, "all", StringComparison.OrdinalIgnoreCase))
@@ -296,6 +298,29 @@ namespace PdfToWordConverter.Services
             }
 
             return result.Distinct().OrderBy(p => p).ToList();
+        }
+
+        public static string NormalizePageSelectionInput(string input)
+        {
+            if (string.IsNullOrWhiteSpace(input))
+                return "";
+
+            var chars = new List<char>();
+            foreach (char c in input.Trim())
+            {
+                if (c >= '\u06F0' && c <= '\u06F9')
+                    chars.Add((char)('0' + (c - '\u06F0')));
+                else if (c >= '\u0660' && c <= '\u0669')
+                    chars.Add((char)('0' + (c - '\u0660')));
+                else if (c == '\u2010' || c == '\u2011' || c == '\u2012' || c == '\u2013' || c == '\u2014' || c == '\u2212')
+                    chars.Add('-');
+                else if (c == '\u060C' || c == '\u066B')
+                    chars.Add(',');
+                else
+                    chars.Add(c);
+            }
+
+            return new string(chars.ToArray());
         }
 
         private static void AddPage(IList<int> pages, int page, int maxPage)

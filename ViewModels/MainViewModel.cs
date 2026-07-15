@@ -54,6 +54,8 @@ namespace PdfToWordConverter.ViewModels
         private CancellationTokenSource _renderWindowCts;
         private ConversionResult _lastResult;
         private IList<OcrPageResult> _lastOcrPages = new List<OcrPageResult>();
+        private string _lastGeneratedWordDocxPath;
+        private string _lastGeneratedWordDocxSignature;
         private int _requestedRenderCenter;
         private bool _renderWindowLoopRunning;
         private bool _suppressPageRenderRequests;
@@ -158,6 +160,7 @@ namespace PdfToWordConverter.ViewModels
         public bool LastConversionUsedOcr { get; private set; }
         public bool LastWordExportUsedLegacyFallback { get; private set; }
         public bool LastConversionUsedDirectSelectableTextFallback { get; private set; }
+        public bool LastConversionUsedNativePlainTextFallback { get; private set; }
         public string LastConversionExportPath { get; private set; } = "";
         public string LastConversionRoutingLog { get; private set; } = "";
 
@@ -258,6 +261,9 @@ namespace PdfToWordConverter.ViewModels
 
         private bool _strictRtlValidation;
         public bool StrictRtlValidation { get { return _strictRtlValidation; } set { if (SetProperty(ref _strictRtlValidation, value)) SaveSettings(); } }
+
+        private bool _enableExperimentalTableReconstruction;
+        public bool EnableExperimentalTableReconstruction { get { return _enableExperimentalTableReconstruction; } set { if (SetProperty(ref _enableExperimentalTableReconstruction, value)) SaveSettings(); } }
 
         private string _conversionLog = "";
         public string ConversionLog { get { return _conversionLog; } set { SetProperty(ref _conversionLog, value); } }
@@ -382,6 +388,7 @@ namespace PdfToWordConverter.ViewModels
             _forceRtl = _settings.ForceRtl;
             _preservePageBreaks = _settings.PreservePageBreaks;
             _strictRtlValidation = _settings.StrictRtlValidation;
+            _enableExperimentalTableReconstruction = _settings.EnableExperimentalTableReconstruction;
             _selectedDigitMode = string.IsNullOrWhiteSpace(_settings.DigitMode) ? "Preserve digits" : _settings.DigitMode;
             _selectedThemeMode = string.IsNullOrWhiteSpace(_settings.ThemeMode) ? "Light" : _settings.ThemeMode;
 
@@ -456,6 +463,7 @@ namespace PdfToWordConverter.ViewModels
             LastResolvedPlan = null;
             LastConversionExportPath = "";
             LastConversionUsedDirectSelectableTextFallback = false;
+            LastConversionUsedNativePlainTextFallback = false;
             SourceHasSelectableTextHint = false;
             Progress = 0;
             Zoom = 1.0;
@@ -826,14 +834,17 @@ namespace PdfToWordConverter.ViewModels
             HasResult = false;
             ExtractedText = "";
             _lastResult = null;
+            ClearGeneratedWordCache();
             LastResolvedPlan = null;
             LastConversionUsedNativeLayoutPath = false;
             LastConversionUsedOcr = false;
             LastWordExportUsedLegacyFallback = false;
             LastConversionUsedDirectSelectableTextFallback = false;
+            LastConversionUsedNativePlainTextFallback = false;
             LastConversionExportPath = "";
             LastConversionRoutingLog = "";
             ConversionLog = "";
+            AppendLog("ExperimentalTableReconstruction=" + (EnableExperimentalTableReconstruction ? "true" : "false"));
             OcrConfidenceText = "OCR confidence: not run";
             LowConfidencePageCount = 0;
             _lastOcrPages = new List<OcrPageResult>();
@@ -857,7 +868,7 @@ namespace PdfToWordConverter.ViewModels
                 var plan = _planResolver.Resolve(request, inspection);
                 LastResolvedPlan = plan;
                 LastConversionExportPath = plan.ExportPath;
-                string routeLog = BuildRoutingLog(request.ConversionMode, inspection, plan);
+                string routeLog = BuildRoutingLog(request.ConversionMode, request.DocumentLanguage, inspection, plan);
                 LastConversionRoutingLog = routeLog;
                 ResolvedPlanSummary = plan.ExplanationForUser + (plan.Warnings.Count > 0 ? " " + string.Join(" ", plan.Warnings) : "");
                 AppendLog("Resolved routing: " + routeLog);
@@ -898,6 +909,7 @@ namespace PdfToWordConverter.ViewModels
             PaddleOcrLayoutResult layout = null;
             NativePdfLayoutResult nativeLayout = null;
             bool usedDirectSelectableTextFallback = false;
+            bool usedNativePlainTextFallback = false;
 
             if (plan.UseNativeText)
             {
@@ -909,6 +921,7 @@ namespace PdfToWordConverter.ViewModels
                     nativeLayout = nativeDecision.Layout;
                     text = nativeDecision.Text;
                     usedDirectSelectableTextFallback = nativeDecision.UsedDirectSelectableTextFallback;
+                    usedNativePlainTextFallback = nativeDecision.UsedNativePlainTextFallback;
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex)
@@ -919,13 +932,16 @@ namespace PdfToWordConverter.ViewModels
 
                 LastConversionUsedNativeLayoutPath = true;
                 LastConversionUsedDirectSelectableTextFallback = usedDirectSelectableTextFallback;
+                LastConversionUsedNativePlainTextFallback = usedNativePlainTextFallback;
                 if (usedDirectSelectableTextFallback)
                     LastConversionExportPath = "DirectSelectableTextFallback";
+                else if (usedNativePlainTextFallback)
+                    LastConversionExportPath = "NativePlainTextFallback";
             }
             else if (plan.UseOcr)
             {
                 Stat("Creating editable text with OCR using the resolved plan...", false);
-                text = await OcrPagesAsync(plan.TesseractLanguage, token);
+                text = await OcrPagesAsync(plan, token);
                 LastConversionUsedOcr = true;
             }
             else
@@ -954,9 +970,10 @@ namespace PdfToWordConverter.ViewModels
                 SourceHasSelectableText = hasTxt,
                 Plan = plan,
                 NativeLayout = nativeLayout,
-                UsedNativeLayoutPath = nativeLayout != null && !usedDirectSelectableTextFallback,
+                UsedNativeLayoutPath = nativeLayout != null && !usedDirectSelectableTextFallback && !usedNativePlainTextFallback,
                 UsedOcr = plan.UseOcr,
                 UsedDirectSelectableTextFallback = usedDirectSelectableTextFallback,
+                UsedNativePlainTextFallback = usedNativePlainTextFallback,
                 PaddleLayout = layout,
                 Warnings = plan.Warnings.ToList(),
                 OcrPages = _lastOcrPages.ToList(),
@@ -965,21 +982,42 @@ namespace PdfToWordConverter.ViewModels
             };
         }
 
-        private async Task<string> OcrPagesAsync(string tessLanguage, CancellationToken token = default(CancellationToken))
+        private async Task<string> OcrPagesAsync(ResolvedConversionPlan plan, CancellationToken token = default(CancellationToken))
         {
             Stat("Reading scanned pages...", false);
             if (!token.CanBeCanceled && _cts != null)
                 token = _cts.Token;
 
+            string tessLanguage = plan == null ? "" : plan.TesseractLanguage;
             if (string.IsNullOrWhiteSpace(tessLanguage))
                 throw new InvalidOperationException("The resolved conversion plan did not provide an OCR language.");
             string lang = tessLanguage;
-            _ocr.ValidateTessdataLanguages(lang);
 
             int dpi = Math.Max(200, Math.Min(400, SelectedDpi));
             int totalPages = TotalPages > 0
                 ? TotalPages
                 : await _pdf.GetPageCountAsync(SelectedFilePath, token);
+            if (IsAutoDetectDocumentLanguage())
+                lang = await ResolveAutoDetectedScannedOcrLanguageAsync(lang, totalPages, dpi, token);
+            _ocr.ValidateTessdataLanguages(lang);
+            if (plan != null)
+            {
+                plan.TesseractLanguage = lang;
+                if (IsAutoDetectDocumentLanguage())
+                {
+                    if (string.Equals(lang, "eng", StringComparison.OrdinalIgnoreCase))
+                    {
+                        plan.IsRightToLeft = false;
+                        plan.RtlLanguage = RtlLanguage.English;
+                    }
+                    else if (lang.IndexOf("fas", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        plan.IsRightToLeft = true;
+                        plan.RtlLanguage = RtlLanguage.PersianDari;
+                    }
+                }
+            }
+            AppendLog("OcrLanguageFinal=" + lang);
             var results = await _ocr.ExtractPdfPageResultsAsync(
                 _pdf,
                 SelectedFilePath,
@@ -994,6 +1032,49 @@ namespace PdfToWordConverter.ViewModels
             return BuildOcrText(results);
         }
 
+        private async Task<string> ResolveAutoDetectedScannedOcrLanguageAsync(string fallbackLanguage, int totalPages, int dpi, CancellationToken token)
+        {
+            const string probeLanguage = "fas+eng";
+            int probePages = Math.Max(1, Math.Min(2, totalPages));
+            AppendLog("OcrAutoDetectMode=ScannedProbe");
+            AppendLog("OcrAutoDetectProbePages=" + probePages);
+            try
+            {
+                _ocr.ValidateTessdataLanguages(probeLanguage);
+                var probeResults = await _ocr.ExtractPdfPageResultsAsync(
+                    _pdf,
+                    SelectedFilePath,
+                    probePages,
+                    dpi,
+                    probeLanguage,
+                    null,
+                    null,
+                    token);
+                var probe = OcrService.DetectLanguageFromScriptRatios(probeResults.Select(p => p == null ? "" : p.Text), fallbackLanguage);
+                AppendLog("OcrAutoDetectArabicChars=" + probe.ArabicChars);
+                AppendLog("OcrAutoDetectLatinChars=" + probe.LatinChars);
+                AppendLog("OcrAutoDetectDigitChars=" + probe.DigitChars);
+                AppendLog("OcrAutoDetectedLanguage=" + probe.Language);
+                AppendLog("OcrAutoDetectConfidence=" + probe.Confidence.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+                if (probe.IsAmbiguous)
+                    AppendLog("OcrAutoDetectReason=AmbiguousKeepingFallback");
+                return probe.Language;
+            }
+            catch (Exception ex)
+            {
+                if (ex is OperationCanceledException)
+                    throw;
+                var probe = OcrService.DetectLanguageFromScriptRatios(new string[0], fallbackLanguage);
+                AppendLog("OcrAutoDetectArabicChars=" + probe.ArabicChars);
+                AppendLog("OcrAutoDetectLatinChars=" + probe.LatinChars);
+                AppendLog("OcrAutoDetectDigitChars=" + probe.DigitChars);
+                AppendLog("OcrAutoDetectedLanguage=" + probe.Language);
+                AppendLog("OcrAutoDetectConfidence=0.00");
+                AppendLog("OcrAutoDetectReason=ProbeFailedKeepingFallback:" + ex.Message);
+                return probe.Language;
+            }
+        }
+
         private string BuildOcrText(IList<OcrPageResult> results)
         {
             var sb = new System.Text.StringBuilder();
@@ -1001,12 +1082,49 @@ namespace PdfToWordConverter.ViewModels
             foreach (var page in results.OrderBy(x => x.PageNumber))
             {
                 sb.AppendLine("--- Page " + page.PageNumber + " ---");
+                DigitMode digitMode = ResolveOcrDigitMode(page);
                 string pageText = RtlTextService.FixCommonOcrMistakes(page.Text ?? "", RtlLanguage.Auto);
-                pageText = RtlTextService.NormalizeDigits(pageText, SelectedDigitModeValue());
+                pageText = RtlTextService.NormalizeDigits(pageText, digitMode);
+                page.Text = pageText;
+                NormalizeOcrLayoutTextForWord(page, digitMode);
                 sb.AppendLine(pageText.Trim());
                 sb.AppendLine();
             }
             return sb.ToString();
+        }
+
+        private void NormalizeOcrLayoutTextForWord(OcrPageResult page, DigitMode digitMode)
+        {
+            if (page == null || page.Layout == null || page.Layout.Lines == null)
+                return;
+            page.Layout.PageNumber = page.PageNumber;
+            foreach (var line in page.Layout.Lines)
+            {
+                if (line == null)
+                    continue;
+                string text = RtlTextService.FixCommonOcrMistakes(line.Text ?? "", RtlLanguage.Auto);
+                text = RtlTextService.NormalizeDigits(text, digitMode);
+                line.Text = text;
+                line.IsRtl = RtlTextService.ContainsRtl(text);
+            }
+        }
+
+        private DigitMode ResolveOcrDigitMode(OcrPageResult page)
+        {
+            if (IsEnglishOcrOutput(page))
+                return DigitMode.PreserveOriginal;
+            return SelectedDigitModeValue();
+        }
+
+        private bool IsEnglishOcrOutput(OcrPageResult page)
+        {
+            string selectedLanguage = NormalizeVisibleDocumentLanguage(SelectedDocumentLanguage);
+            if (string.Equals(selectedLanguage, OcrLanguageMapper.English, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            string languageUsed = page == null ? "" : page.LanguageUsed;
+            var codes = OcrLanguageMapper.SplitTesseractCodes(languageUsed);
+            return codes.Count == 1 && string.Equals(codes[0], "eng", StringComparison.OrdinalIgnoreCase);
         }
 
         private DigitMode SelectedDigitModeValue()
@@ -1069,9 +1187,10 @@ namespace PdfToWordConverter.ViewModels
             public NativePdfLayoutResult Layout { get; set; }
             public string Text { get; set; } = "";
             public bool UsedDirectSelectableTextFallback { get; set; }
+            public bool UsedNativePlainTextFallback { get; set; }
         }
 
-        private async Task<NativeTextQualityDecision> EnsureNativeTextQualityAsync(
+        private Task<NativeTextQualityDecision> EnsureNativeTextQualityAsync(
             NativePdfLayoutResult layout,
             ResolvedConversionPlan plan,
             CancellationToken token)
@@ -1097,79 +1216,29 @@ namespace PdfToWordConverter.ViewModels
             {
                 AddNativeWarningsToPlan(layout, plan);
                 AppendLog("FinalTextSource=NativePdfLayout");
-                return new NativeTextQualityDecision
+                return Task.FromResult(new NativeTextQualityDecision
                 {
                     Layout = layout,
                     Text = plainText,
-                    UsedDirectSelectableTextFallback = false
-                };
+                    UsedDirectSelectableTextFallback = false,
+                    UsedNativePlainTextFallback = false
+                });
             }
 
-            string fallbackWarning = "Layout simplified because native RTL layout extraction was unsafe.";
-            AppendLog(fallbackWarning);
-            if (plan != null && !plan.Warnings.Contains(fallbackWarning))
-                plan.Warnings.Add(fallbackWarning);
+            string coordinateWarning = "Native RTL layout was flagged unsafe, but repaired coordinates were preserved.";
+            AppendLog("NativeLayoutUnsafeButCoordinatesPreserved=true");
+            if (plan != null && !plan.Warnings.Contains(coordinateWarning))
+                plan.Warnings.Add(coordinateWarning);
 
-            string directText;
-            try
-            {
-                directText = await _pdf.ExtractTextDirectlyAsync(SelectedFilePath, Prog("Extracting direct text"), token);
-            }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception directEx)
-            {
-                throw new PdfProcessingException("Native RTL text extraction failed quality validation.", SelectedFilePath, -1, directEx);
-            }
-
-            int directLength = CountReadableCharacters(directText);
-            int directReversedLines = RtlTextService.CountLikelyReversedRtlLines(directText);
-            int directRtlLines = CountDominantRtlLines(directText);
-            int rawReversedLines = RtlTextService.CountLikelyReversedRtlLines(rawText);
-            int rawRtlLines = CountDominantRtlLines(rawText);
-            int plainRtlLines = CountDominantRtlLines(plainText);
-            var comparison = _nativeTextQuality.CompareTextSources(
-                "DirectSelectableTextFallback",
-                directText,
-                "NativePlainText",
-                plainText);
-            double nativeLayoutRisk = comparison.SecondRiskScore + CalculateNativeLayoutRisk(layout, rawQuality, plainQuality, repairedRatio, plainLikelyReversedLines);
-            double directRisk = comparison.FirstRiskScore;
-            double directReversedRatio = CalculateLineRatio(directReversedLines, directRtlLines);
-            double nativeReversedRatio = Math.Max(
-                CalculateLineRatio(rawReversedLines, rawRtlLines),
-                CalculateLineRatio(plainLikelyReversedLines, plainRtlLines));
-            AppendLog("DirectTextLength=" + directLength + ".");
-            AppendLog("DirectQuality=" + comparison.FirstQuality.Summary + ".");
-            AppendLog("DirectReversedLines=" + directReversedLines + ".");
-            AppendLog("NativeRisk=" + nativeLayoutRisk.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + ".");
-            AppendLog("DirectRisk=" + directRisk.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + ".");
-            AppendLog("TextSourceComparison=" + comparison.Summary + ".");
-
-            string rejectedReason = GetDirectFallbackRejectedReason(
-                directText,
-                comparison.FirstQuality,
-                directRisk,
-                nativeLayoutRisk,
-                directReversedLines,
-                directReversedRatio,
-                nativeReversedRatio,
-                unsafeNativeLayout);
-            if (!string.IsNullOrEmpty(rejectedReason))
-            {
-                AppendLog("DirectFallbackRejectedReason=" + rejectedReason + ".");
-                AppendLog("FinalTextSource=None");
-                AppendLog("UseOcr=false");
-                throw new PdfProcessingException("Native RTL text extraction failed quality validation.", SelectedFilePath, -1, null);
-            }
-
-            AppendLog("FinalTextSource=DirectSelectableTextFallback");
+            AppendLog("FinalTextSource=NativePdfLayout");
             AppendLog("UseOcr=false");
-            return new NativeTextQualityDecision
+            return Task.FromResult(new NativeTextQualityDecision
             {
                 Layout = layout,
-                Text = directText ?? "",
-                UsedDirectSelectableTextFallback = true
-            };
+                Text = plainText,
+                UsedDirectSelectableTextFallback = false,
+                UsedNativePlainTextFallback = false
+            });
         }
 
         private static double CalculateRepairedRatio(NativePdfLayoutResult layout)
@@ -1307,7 +1376,7 @@ namespace PdfToWordConverter.ViewModels
             LoggingService.Info(message);
         }
 
-        private static string BuildRoutingLog(ConversionMode mode, PdfInspectionResult inspection, ResolvedConversionPlan plan)
+        private static string BuildRoutingLog(ConversionMode mode, string documentLanguage, PdfInspectionResult inspection, ResolvedConversionPlan plan)
         {
             bool hasNativeText = inspection != null && inspection.HasNativeText;
             bool isLikelyScanned = inspection != null && inspection.IsLikelyScanned;
@@ -1315,6 +1384,7 @@ namespace PdfToWordConverter.ViewModels
             bool useOcr = plan != null && plan.UseOcr;
             string exportPath = plan == null ? "" : plan.ExportPath;
             return "Mode=" + mode +
+                   ", DocumentLanguage=" + documentLanguage +
                    ", HasNativeText=" + hasNativeText +
                    ", IsLikelyScanned=" + isLikelyScanned +
                    ", UseNativeText=" + useNativeText +
@@ -1333,16 +1403,23 @@ namespace PdfToWordConverter.ViewModels
         {
             string savePath = PickSave("Word document (*.docx)|*.docx", Path.GetFileNameWithoutExtension(SelectedFilePath) + ".docx");
             if (string.IsNullOrEmpty(savePath)) return;
+            savePath = NormalizeWordSavePath(savePath);
 
             DisposeCancellationSource(ref _cts);
             _cts = new CancellationTokenSource();
             IsBusy = true;
             Progress = 0;
             string tempPath = null;
+            bool usedCachedWordDocx = false;
             try
             {
                 LastWordExportUsedLegacyFallback = false;
-                EnsureWritableFolder(Path.GetDirectoryName(savePath));
+                LogWordSavePreflight(savePath);
+                EnsureWritableWordOutputDirectory(Path.GetDirectoryName(savePath));
+                bool outputLocked = IsOutputFileLocked(savePath);
+                AppendLog("WordSaveFileLocked=" + (outputLocked ? "true" : "false"));
+                if (outputLocked)
+                    throw new IOException("Output file is open or locked. Close it and try again.");
                 var mode = ResolveConversionMode();
 
                 if (_lastResult == null || _lastResult.Mode != mode)
@@ -1367,106 +1444,249 @@ namespace PdfToWordConverter.ViewModels
                     ? _lastResult.Plan.IsRightToLeft
                     : ((_lastResult != null && _lastResult.IsRtl) || IsRtlRequestedOrDetected(ExtractedText));
                 tempPath = CreateTempOutputPath(savePath, ".docx");
+                string wordCacheSignature = BuildGeneratedWordDocxSignature(mode);
 
-                if (_lastResult != null && _lastResult.UsedDirectSelectableTextFallback)
+                if (TryCopyGeneratedWordDocxFromCache(wordCacheSignature, tempPath))
                 {
-                    LastConversionUsedDirectSelectableTextFallback = true;
-                    LastConversionExportPath = "DirectSelectableTextFallback";
-                    AppendLog("Writing controlled direct selectable text fallback; this is not the legacy native-writer fallback and OCR is not used.");
-                    AppendLog("FinalTextSource=DirectSelectableTextFallback");
-                    AppendLog("FallbackFormatting=SimpleRtlParagraphs");
-                    AppendLog("UseOcr=false");
-                    Stat("Writing controlled direct selectable text fallback Word document...", false);
-                    var cleanup = await SaveDirectSelectableTextWordAsync(_lastResult.ExtractedText, tempPath, rtl, PreservePageBreaks, _cts.Token);
-                    AppendLog("FallbackHeaderFooterCleanup=true");
-                    AppendLog("RemovedRepeatedLines=" + cleanup.Item1);
-                    AppendLog("RemovedPageNumbers=" + cleanup.Item2);
-                    AppendLog("FallbackDirectionMode=PerParagraphStrict");
-                    AppendLog("RtlParagraphs=" + cleanup.Item3);
-                    AppendLog("LtrParagraphs=" + cleanup.Item4);
-                    AppendLog("UseOcr=false");
-                }
-                else if (_lastResult != null && _lastResult.Plan != null && _lastResult.Plan.UseNativeText)
-                {
-                    if (_lastResult.NativeLayout == null)
-                        throw NativePdfLayoutFailure("Native PDF layout conversion failed: native layout result was not available.", null);
-
-                    try
-                    {
-                        var nativeDecision = await EnsureNativeTextQualityAsync(_lastResult.NativeLayout, _lastResult.Plan, _cts.Token);
-                        _lastResult.NativeLayout = nativeDecision.Layout;
-                        _lastResult.ExtractedText = nativeDecision.Text;
-                        _lastResult.UsedDirectSelectableTextFallback = nativeDecision.UsedDirectSelectableTextFallback;
-                        ExtractedText = _lastResult.ExtractedText;
-                        if (nativeDecision.UsedDirectSelectableTextFallback)
-                        {
-                            LastConversionUsedDirectSelectableTextFallback = true;
-                            LastConversionExportPath = "DirectSelectableTextFallback";
-                            AppendLog("Writing controlled direct selectable text fallback; this is not the legacy native-writer fallback and OCR is not used.");
-                            AppendLog("FinalTextSource=DirectSelectableTextFallback");
-                            AppendLog("FallbackFormatting=SimpleRtlParagraphs");
-                            AppendLog("UseOcr=false");
-                            Stat("Writing controlled direct selectable text fallback Word document...", false);
-                            var cleanup = await SaveDirectSelectableTextWordAsync(_lastResult.ExtractedText, tempPath, rtl, PreservePageBreaks, _cts.Token);
-                            AppendLog("FallbackHeaderFooterCleanup=true");
-                            AppendLog("RemovedRepeatedLines=" + cleanup.Item1);
-                            AppendLog("RemovedPageNumbers=" + cleanup.Item2);
-                            AppendLog("FallbackDirectionMode=PerParagraphStrict");
-                            AppendLog("RtlParagraphs=" + cleanup.Item3);
-                            AppendLog("LtrParagraphs=" + cleanup.Item4);
-                            AppendLog("UseOcr=false");
-                        }
-                        else
-                        {
-                            Stat("Writing searchable PDF layout with native DOCX writer...", false);
-                            await DocxLayoutWriterService.SaveAsync(_lastResult.NativeLayout, tempPath, _lastResult.Plan, PreservePageBreaks, Prog("Writing"), _cts.Token);
-                        }
-                    }
-                    catch (Exception nativeEx)
-                    {
-                        if (nativeEx is PdfProcessingException) throw;
-                        throw NativePdfLayoutFailure("Native PDF layout conversion failed: " + nativeEx.Message, nativeEx);
-                    }
-                }
-                else if (_lastResult != null && _lastResult.Plan != null && _lastResult.Plan.UseOcr)
-                {
-                    Stat("Writing editable OCR text Word document using the resolved plan...", false);
-                    await _export.SaveAsWordAsync(_lastResult.ExtractedText, tempPath, rtl, PreservePageBreaks, _cts.Token);
-                }
-                else if (mode == ConversionMode.ImagesOnly)
-                {
-                    Stat("Writing visual reference Word document...", false);
-                    await _export.SaveVisualPdfWordAsync(SelectedFilePath, tempPath, 200, Prog("Writing"), _cts.Token);
-                }
-                else if (mode == ConversionMode.HybridVisualEditableText)
-                {
-                    Stat("Writing visual reference with editable text...", false);
-                    await _export.SaveHybridPdfWordAsync(SelectedFilePath, _lastResult.ExtractedText, tempPath, rtl, 150, Prog("Writing"), _cts.Token);
-                }
-                else if (_lastResult != null && _lastResult.PaddleLayout != null && _lastResult.PaddleLayout.HasLayoutBlocks)
-                {
-                    Stat("Writing editable Word document...", false);
-                    await _export.SavePaddleLayoutWordAsync(_lastResult.PaddleLayout, tempPath, rtl, Prog("Writing"), _cts.Token);
-                }
-                else if (_lastResult != null && !_lastResult.SourceHasSelectableText)
-                {
-                    Stat("Writing editable OCR text Word document...", false);
-                    await _export.SaveAsWordAsync(_lastResult.ExtractedText, tempPath, rtl, PreservePageBreaks, _cts.Token);
+                    usedCachedWordDocx = true;
+                    AppendLog("WordSaveUsingCachedDocx=true");
                 }
                 else
                 {
-                    Stat("Writing readable editable Word document...", false);
-                    await _export.SaveAsWordAsync(_lastResult.ExtractedText, tempPath, rtl, PreservePageBreaks, _cts.Token);
+                    AppendLog("WordSaveUsingCachedDocx=false");
+
+                    if (_lastResult != null && (_lastResult.UsedDirectSelectableTextFallback || _lastResult.UsedNativePlainTextFallback))
+                    {
+                        string finalTextSource = _lastResult.UsedNativePlainTextFallback ? "NativePlainTextFallback" : "DirectSelectableTextFallback";
+                        LastConversionUsedDirectSelectableTextFallback = _lastResult.UsedDirectSelectableTextFallback;
+                        LastConversionUsedNativePlainTextFallback = _lastResult.UsedNativePlainTextFallback;
+                        LastConversionExportPath = finalTextSource;
+                        AppendLog("Writing controlled plain text fallback; this is not the legacy native-writer fallback and OCR is not used.");
+                        AppendLog("FinalTextSource=" + finalTextSource);
+                        AppendLog("FallbackFormatting=" + (EnableExperimentalTableReconstruction ? "SimpleRtlParagraphsWithTables" : "SimpleRtlParagraphs"));
+                        AppendLog("ExperimentalTableReconstruction=" + (EnableExperimentalTableReconstruction ? "true" : "false"));
+                        AppendLog("UseOcr=false");
+                        Stat("Writing controlled plain text fallback Word document...", false);
+                        var cleanup = await SaveDirectSelectableTextWordAsync(_lastResult.ExtractedText, tempPath, rtl, PreservePageBreaks, _lastResult.NativeLayout, EnableExperimentalTableReconstruction, _cts.Token);
+                        AppendLog("FallbackHeaderFooterCleanup=true");
+                        AppendLog("RemovedRepeatedLines=" + cleanup.Item1);
+                        AppendLog("RemovedPageNumbers=" + cleanup.Item2);
+                        AppendLog("FallbackDirectionMode=PerParagraphStrict");
+                        AppendLog("RtlParagraphs=" + cleanup.Item3);
+                        AppendLog("LtrParagraphs=" + cleanup.Item4);
+                        AppendLog("FallbackTablesDetected=" + cleanup.Item5);
+                        AppendLog("FallbackTableRows=" + cleanup.Item6);
+                        if (EnableExperimentalTableReconstruction)
+                        {
+                            AppendLog("TableDetectionMode=CoordinateBasedExperimental");
+                            AppendLog("GeometryPagesScanned=" + cleanup.GeometryPagesScanned);
+                            AppendLog("GeometryLinesScanned=" + cleanup.GeometryLinesScanned);
+                            AppendLog("GeometryXClusters=" + cleanup.GeometryXClusters);
+                            AppendLog("GeometryMultiColumnRows=" + cleanup.GeometryMultiColumnRows);
+                            AppendLog("GeometryCandidateTables=" + cleanup.GeometryCandidateTables);
+                            AppendLog("GeometryAcceptedTables=" + cleanup.GeometryAcceptedTables);
+                            AppendLog("GeometryWrittenTables=" + cleanup.GeometryWrittenTables);
+                            AppendLog("GeometryRtlCellsChecked=" + cleanup.GeometryRtlCellsChecked);
+                            AppendLog("GeometryRtlCellsRepaired=" + cleanup.GeometryRtlCellsRepaired);
+                            AppendLog("GeometryRtlCellsStillUnsafe=" + cleanup.GeometryRtlCellsStillUnsafe);
+                            AppendLog("GeometryRtlCellRepairSamples=" + cleanup.GeometryRtlCellRepairSamples);
+                            AppendLog("GeometryTablesSkippedRepairedRtl=" + cleanup.GeometryTablesSkippedRepairedRtl);
+                            AppendLog("GeometryTablesSkippedUnsafeText=" + cleanup.GeometryTablesSkippedUnsafeText);
+                            AppendLog("GeometryUnsafeCellSamples=" + cleanup.GeometryUnsafeCellSamples);
+                            AppendLog("GeometryTablesSkippedBadSizing=" + cleanup.GeometryTablesSkippedBadSizing);
+                            AppendLog("GeometryTableWidthMode=" + cleanup.GeometryTableWidthMode);
+                            AppendLog("GeometryTableCellWidthMode=" + cleanup.GeometryTableCellWidthMode);
+                            AppendLog("GeometryTableFontSize=" + cleanup.GeometryTableFontSize);
+                            AppendLog("GeometryTableMaterializationFailed=" + cleanup.GeometryTableMaterializationFailed);
+                            AppendLog("GeometryTableMaterializationRejectReasons=" + cleanup.GeometryTableMaterializationRejectReasons);
+                            AppendLog("GeometryTablesDetected=" + cleanup.Item5);
+                            AppendLog("GeometryTableRows=" + cleanup.Item6);
+                            AppendLog("GeometryTableColumns=" + cleanup.Item7);
+                            AppendLog("GeometryCandidateTopScores=" + cleanup.GeometryCandidateTopScores);
+                            AppendLog("GeometryCandidateRejectReasons=" + cleanup.GeometryCandidateRejectReasons);
+                            if (cleanup.GeometryCandidateTables == 0)
+                                AppendLog("ExperimentalTablesSkipped=LowConfidence");
+                            if (cleanup.Item5 == 0)
+                                AppendLog("GeometryTableSkipReason=" + cleanup.GeometrySkipReason);
+                        }
+                        AppendLog("UseOcr=false");
+                    }
+                    else if (_lastResult != null && _lastResult.Plan != null && _lastResult.Plan.UseNativeText)
+                    {
+                        if (_lastResult.NativeLayout == null)
+                            throw NativePdfLayoutFailure("Native PDF layout conversion failed: native layout result was not available.", null);
+
+                        try
+                        {
+                            var nativeDecision = await EnsureNativeTextQualityAsync(_lastResult.NativeLayout, _lastResult.Plan, _cts.Token);
+                            _lastResult.NativeLayout = nativeDecision.Layout;
+                            _lastResult.ExtractedText = nativeDecision.Text;
+                            _lastResult.UsedDirectSelectableTextFallback = nativeDecision.UsedDirectSelectableTextFallback;
+                            _lastResult.UsedNativePlainTextFallback = nativeDecision.UsedNativePlainTextFallback;
+                            ExtractedText = _lastResult.ExtractedText;
+                            if (nativeDecision.UsedDirectSelectableTextFallback || nativeDecision.UsedNativePlainTextFallback)
+                            {
+                                string finalTextSource = nativeDecision.UsedNativePlainTextFallback ? "NativePlainTextFallback" : "DirectSelectableTextFallback";
+                                LastConversionUsedDirectSelectableTextFallback = nativeDecision.UsedDirectSelectableTextFallback;
+                                LastConversionUsedNativePlainTextFallback = nativeDecision.UsedNativePlainTextFallback;
+                                LastConversionExportPath = finalTextSource;
+                                AppendLog("Writing controlled plain text fallback; this is not the legacy native-writer fallback and OCR is not used.");
+                                AppendLog("FinalTextSource=" + finalTextSource);
+                                AppendLog("FallbackFormatting=" + (EnableExperimentalTableReconstruction ? "SimpleRtlParagraphsWithTables" : "SimpleRtlParagraphs"));
+                                AppendLog("ExperimentalTableReconstruction=" + (EnableExperimentalTableReconstruction ? "true" : "false"));
+                                AppendLog("UseOcr=false");
+                                Stat("Writing controlled plain text fallback Word document...", false);
+                                var cleanup = await SaveDirectSelectableTextWordAsync(_lastResult.ExtractedText, tempPath, rtl, PreservePageBreaks, _lastResult.NativeLayout, EnableExperimentalTableReconstruction, _cts.Token);
+                                AppendLog("FallbackHeaderFooterCleanup=true");
+                                AppendLog("RemovedRepeatedLines=" + cleanup.Item1);
+                                AppendLog("RemovedPageNumbers=" + cleanup.Item2);
+                                AppendLog("FallbackDirectionMode=PerParagraphStrict");
+                                AppendLog("RtlParagraphs=" + cleanup.Item3);
+                                AppendLog("LtrParagraphs=" + cleanup.Item4);
+                                AppendLog("FallbackTablesDetected=" + cleanup.Item5);
+                                AppendLog("FallbackTableRows=" + cleanup.Item6);
+                                if (EnableExperimentalTableReconstruction)
+                                {
+                                    AppendLog("TableDetectionMode=CoordinateBasedExperimental");
+                                    AppendLog("GeometryPagesScanned=" + cleanup.GeometryPagesScanned);
+                                    AppendLog("GeometryLinesScanned=" + cleanup.GeometryLinesScanned);
+                                    AppendLog("GeometryXClusters=" + cleanup.GeometryXClusters);
+                                    AppendLog("GeometryMultiColumnRows=" + cleanup.GeometryMultiColumnRows);
+                                    AppendLog("GeometryCandidateTables=" + cleanup.GeometryCandidateTables);
+                                    AppendLog("GeometryAcceptedTables=" + cleanup.GeometryAcceptedTables);
+                                    AppendLog("GeometryWrittenTables=" + cleanup.GeometryWrittenTables);
+                                    AppendLog("GeometryRtlCellsChecked=" + cleanup.GeometryRtlCellsChecked);
+                                    AppendLog("GeometryRtlCellsRepaired=" + cleanup.GeometryRtlCellsRepaired);
+                                    AppendLog("GeometryRtlCellsStillUnsafe=" + cleanup.GeometryRtlCellsStillUnsafe);
+                                    AppendLog("GeometryRtlCellRepairSamples=" + cleanup.GeometryRtlCellRepairSamples);
+                                    AppendLog("GeometryTablesSkippedRepairedRtl=" + cleanup.GeometryTablesSkippedRepairedRtl);
+                                    AppendLog("GeometryTablesSkippedUnsafeText=" + cleanup.GeometryTablesSkippedUnsafeText);
+                                    AppendLog("GeometryUnsafeCellSamples=" + cleanup.GeometryUnsafeCellSamples);
+                                    AppendLog("GeometryTablesSkippedBadSizing=" + cleanup.GeometryTablesSkippedBadSizing);
+                                    AppendLog("GeometryTableWidthMode=" + cleanup.GeometryTableWidthMode);
+                                    AppendLog("GeometryTableCellWidthMode=" + cleanup.GeometryTableCellWidthMode);
+                                    AppendLog("GeometryTableFontSize=" + cleanup.GeometryTableFontSize);
+                                    AppendLog("GeometryTableMaterializationFailed=" + cleanup.GeometryTableMaterializationFailed);
+                                    AppendLog("GeometryTableMaterializationRejectReasons=" + cleanup.GeometryTableMaterializationRejectReasons);
+                                    AppendLog("GeometryTablesDetected=" + cleanup.Item5);
+                                    AppendLog("GeometryTableRows=" + cleanup.Item6);
+                                    AppendLog("GeometryTableColumns=" + cleanup.Item7);
+                                    AppendLog("GeometryCandidateTopScores=" + cleanup.GeometryCandidateTopScores);
+                                    AppendLog("GeometryCandidateRejectReasons=" + cleanup.GeometryCandidateRejectReasons);
+                                    if (cleanup.GeometryCandidateTables == 0)
+                                        AppendLog("ExperimentalTablesSkipped=LowConfidence");
+                                    if (cleanup.Item5 == 0)
+                                        AppendLog("GeometryTableSkipReason=" + cleanup.GeometrySkipReason);
+                                }
+                                AppendLog("UseOcr=false");
+                            }
+                            else
+                            {
+                                Stat("Writing searchable PDF layout with native DOCX writer...", false);
+                                AppendLog("NativeLayoutMode=AbsoluteCoordinates");
+                                await DocxLayoutWriterService.SaveAsync(_lastResult.NativeLayout, tempPath, _lastResult.Plan, PreservePageBreaks, Prog("Writing"), _cts.Token);
+                            }
+                        }
+                        catch (Exception nativeEx)
+                        {
+                            if (nativeEx is PdfProcessingException) throw;
+                            throw NativePdfLayoutFailure("Native PDF layout conversion failed: " + nativeEx.Message, nativeEx);
+                        }
+                    }
+                    else if (_lastResult != null && _lastResult.Plan != null && _lastResult.Plan.UseOcr)
+                    {
+                        Stat("Writing editable OCR text Word document using the resolved plan...", false);
+                        var ocrLayout = await _export.SaveOcrLinePreservingWordAsync(
+                            SelectedFilePath,
+                            _lastResult.OcrPages,
+                            _lastResult.ExtractedText,
+                            tempPath,
+                            rtl,
+                            PreservePageBreaks,
+                            _cts.Token);
+                        AppendLog("OcrWordLayoutMode=" + (ocrLayout.BoundingBoxesUsed ? "BoundingBoxLines" : "LinePreserving"));
+                        AppendLog("OcrPagesWritten=" + ocrLayout.PagesWritten);
+                        AppendLog("OcrLinesWritten=" + ocrLayout.LinesWritten);
+                        AppendLog("OcrBoundingBoxesAvailable=" + (ocrLayout.BoundingBoxesAvailable ? "true" : "false"));
+                        AppendLog("OcrBoundingBoxesUsed=" + (ocrLayout.BoundingBoxesUsed ? "true" : "false"));
+                        AppendLog("OcrLayoutLines=" + ocrLayout.LayoutLines);
+                        AppendLog("OcrLayoutMode=" + ocrLayout.LayoutMode);
+                        AppendLog("OcrOriginalPages=" + ocrLayout.OriginalPages);
+                        AppendLog("OcrWordPagesExpected=" + ocrLayout.WordPagesExpected);
+                        AppendLog("OcrPageFitScale=" + ocrLayout.PageFitScale);
+                        AppendLog("OcrOverflowLines=" + ocrLayout.OverflowLines);
+                        AppendLog("OcrExtraPagesCreated=" + ocrLayout.ExtraPagesCreated);
+                    }
+                    else if (mode == ConversionMode.ImagesOnly)
+                    {
+                        Stat("Writing visual reference Word document...", false);
+                        await _export.SaveVisualPdfWordAsync(SelectedFilePath, tempPath, 200, Prog("Writing"), _cts.Token);
+                    }
+                    else if (mode == ConversionMode.HybridVisualEditableText)
+                    {
+                        Stat("Writing visual reference with editable text...", false);
+                        await _export.SaveHybridPdfWordAsync(SelectedFilePath, _lastResult.ExtractedText, tempPath, rtl, 150, Prog("Writing"), _cts.Token);
+                    }
+                    else if (_lastResult != null && _lastResult.PaddleLayout != null && _lastResult.PaddleLayout.HasLayoutBlocks)
+                    {
+                        Stat("Writing editable Word document...", false);
+                        await _export.SavePaddleLayoutWordAsync(_lastResult.PaddleLayout, tempPath, rtl, Prog("Writing"), _cts.Token);
+                    }
+                    else if (_lastResult != null && !_lastResult.SourceHasSelectableText && _lastResult.UsedOcr)
+                    {
+                        Stat("Writing editable OCR text Word document...", false);
+                        var ocrLayout = await _export.SaveOcrLinePreservingWordAsync(
+                            SelectedFilePath,
+                            _lastResult.OcrPages,
+                            _lastResult.ExtractedText,
+                            tempPath,
+                            rtl,
+                            PreservePageBreaks,
+                            _cts.Token);
+                        AppendLog("OcrWordLayoutMode=" + (ocrLayout.BoundingBoxesUsed ? "BoundingBoxLines" : "LinePreserving"));
+                        AppendLog("OcrPagesWritten=" + ocrLayout.PagesWritten);
+                        AppendLog("OcrLinesWritten=" + ocrLayout.LinesWritten);
+                        AppendLog("OcrBoundingBoxesAvailable=" + (ocrLayout.BoundingBoxesAvailable ? "true" : "false"));
+                        AppendLog("OcrBoundingBoxesUsed=" + (ocrLayout.BoundingBoxesUsed ? "true" : "false"));
+                        AppendLog("OcrLayoutLines=" + ocrLayout.LayoutLines);
+                        AppendLog("OcrLayoutMode=" + ocrLayout.LayoutMode);
+                        AppendLog("OcrOriginalPages=" + ocrLayout.OriginalPages);
+                        AppendLog("OcrWordPagesExpected=" + ocrLayout.WordPagesExpected);
+                        AppendLog("OcrPageFitScale=" + ocrLayout.PageFitScale);
+                        AppendLog("OcrOverflowLines=" + ocrLayout.OverflowLines);
+                        AppendLog("OcrExtraPagesCreated=" + ocrLayout.ExtraPagesCreated);
+                    }
+                    else if (_lastResult != null && !_lastResult.SourceHasSelectableText)
+                    {
+                        Stat("Writing readable editable Word document...", false);
+                        await _export.SaveAsWordAsync(_lastResult.ExtractedText, tempPath, rtl, PreservePageBreaks, _cts.Token);
+                    }
+                    else
+                    {
+                        Stat("Writing readable editable Word document...", false);
+                        await _export.SaveAsWordAsync(_lastResult.ExtractedText, tempPath, rtl, PreservePageBreaks, _cts.Token);
+                    }
                 }
 
                 CleanupLayoutTemp(_lastResult);
                 ValidateDocx(tempPath);
+                if (!usedCachedWordDocx)
+                    SaveGeneratedWordDocxToCache(tempPath, wordCacheSignature);
                 ReplaceOutputFile(tempPath, savePath);
                 tempPath = null;
+                AppendLog("WordSaveSucceeded=true");
                 Finish(savePath);
             }
-            catch (OperationCanceledException) { Stat("Cancelled.", false); }
-            catch (Exception ex) { ShowFriendlyError("Save Word", ex, "Save failed"); }
+            catch (OperationCanceledException ex)
+            {
+                LogWordSaveFailure(ex);
+                Stat("Cancelled.", false);
+            }
+            catch (Exception ex)
+            {
+                LogWordSaveFailure(ex);
+                ShowFriendlyError("Save Word", ex, "Save failed");
+            }
             finally
             {
                 TryDeleteFile(tempPath);
@@ -1501,6 +1721,19 @@ namespace PdfToWordConverter.ViewModels
 
         public async Task SplitRangeAsync()
         {
+            string rawInput = PageRange ?? "";
+            string normalizedInput = PdfToolkitService.NormalizePageSelectionInput(rawInput);
+            IList<int> pages;
+            try
+            {
+                pages = PdfToolkitService.ParsePageSelection(rawInput, Math.Max(1, TotalPages));
+            }
+            catch (Exception ex)
+            {
+                ShowFriendlyError("Split PDF", ex, "Invalid page range");
+                return;
+            }
+
             string savePath = PickSave("PDF file (*.pdf)|*.pdf", Path.GetFileNameWithoutExtension(SelectedFilePath) + "_pages.pdf");
             if (string.IsNullOrEmpty(savePath)) return;
             DisposeCancellationSource(ref _cts);
@@ -1509,7 +1742,7 @@ namespace PdfToWordConverter.ViewModels
             try
             {
                 EnsureWritableFolder(Path.GetDirectoryName(savePath));
-                var pages = PdfToolkitService.ParsePageSelection(PageRange, Math.Max(1, TotalPages));
+                LogSplitOperation("PageRange", rawInput, normalizedInput, pages, pages.Count, savePath);
                 await _toolkit.SplitByRangeAsync(SelectedFilePath, savePath, pages, _cts.Token);
                 Finish(savePath);
             }
@@ -1527,7 +1760,7 @@ namespace PdfToWordConverter.ViewModels
             var pages = GetCheckedPageNumbersForSplit();
             if (pages.Count == 0)
             {
-                Stat("Select one or more pages first.", true);
+                Stat("No pages selected.", true);
                 return;
             }
 
@@ -1539,6 +1772,7 @@ namespace PdfToWordConverter.ViewModels
             try
             {
                 EnsureWritableFolder(Path.GetDirectoryName(savePath));
+                LogSplitOperation("SelectedPages", "thumbnail-checkboxes", CompressPageRange(pages), pages, pages.Count, savePath);
                 await _toolkit.SplitByRangeAsync(SelectedFilePath, savePath, pages, _cts.Token);
                 Finish(savePath);
             }
@@ -1622,6 +1856,17 @@ namespace PdfToWordConverter.ViewModels
             return string.Join(",", parts);
         }
 
+        private void LogSplitOperation(string mode, string input, string normalizedInput, IList<int> pages, int outputPages, string outputFile)
+        {
+            string selected = pages == null || pages.Count == 0 ? "all" : CompressPageRange(pages);
+            AppendLog("SplitMode=" + mode);
+            AppendLog("SplitInput=" + (input ?? ""));
+            AppendLog("SplitNormalizedInput=" + (normalizedInput ?? ""));
+            AppendLog("SplitSelectedPages=" + selected);
+            AppendLog("SplitOutputPages=" + Math.Max(0, outputPages));
+            AppendLog("SplitOutputFile=" + (outputFile ?? ""));
+        }
+
         private async Task SplitEveryAsync()
         {
             if (string.IsNullOrEmpty(OutputFolder)) BrowseOutput();
@@ -1632,7 +1877,10 @@ namespace PdfToWordConverter.ViewModels
             try
             {
                 EnsureWritableFolder(OutputFolder);
-                await _toolkit.SplitEveryNPagesAsync(SelectedFilePath, OutputFolder, Math.Max(1, SplitEveryN), Prog("Splitting"), _cts.Token);
+                int every = Math.Max(1, SplitEveryN);
+                int totalPages = TotalPages > 0 ? TotalPages : _pdf.GetPageCount(SelectedFilePath);
+                LogSplitOperation("EveryN", every.ToString(), every.ToString(), null, totalPages, OutputFolder);
+                await _toolkit.SplitEveryNPagesAsync(SelectedFilePath, OutputFolder, every, Prog("Splitting"), _cts.Token);
                 Stat("Saved split files to: " + OutputFolder, false);
             }
             catch (OperationCanceledException) { Stat("Cancelled.", false); }
@@ -1825,6 +2073,149 @@ namespace PdfToWordConverter.ViewModels
             return Path.Combine(dir, name + "." + Guid.NewGuid().ToString("N") + ".tmp" + safeExtension);
         }
 
+        private static string NormalizeWordSavePath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return path;
+
+            string fullPath = Path.GetFullPath(path);
+            if (!string.Equals(Path.GetExtension(fullPath), ".docx", StringComparison.OrdinalIgnoreCase))
+                fullPath += ".docx";
+            return fullPath;
+        }
+
+        private void LogWordSavePreflight(string savePath)
+        {
+            string dir = Path.GetDirectoryName(savePath);
+            AppendLog("WordSaveOutputPath=" + savePath);
+            AppendLog("WordSaveDirectoryExists=" + (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir) ? "true" : "false"));
+            AppendLog("WordSaveFileExists=" + (File.Exists(savePath) ? "true" : "false"));
+        }
+
+        private void EnsureWritableWordOutputDirectory(string folder)
+        {
+            if (string.IsNullOrWhiteSpace(folder))
+                throw new IOException("The selected output folder is invalid.");
+
+            if (!Directory.Exists(folder))
+                Directory.CreateDirectory(folder);
+
+            EnsureWritableFolder(folder);
+        }
+
+        private static bool IsOutputFileLocked(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                return false;
+
+            try
+            {
+                using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                }
+
+                return false;
+            }
+            catch (IOException)
+            {
+                return true;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return true;
+            }
+        }
+
+        private string BuildGeneratedWordDocxSignature(ConversionMode mode)
+        {
+            if (_lastResult == null)
+                return "";
+
+            string sourcePath = string.IsNullOrWhiteSpace(_lastResult.SourceFilePath) ? SelectedFilePath : _lastResult.SourceFilePath;
+            sourcePath = string.IsNullOrWhiteSpace(sourcePath) ? "" : Path.GetFullPath(sourcePath);
+            string exportPath = _lastResult.Plan == null ? "" : _lastResult.Plan.ExportPath;
+            string planLanguage = _lastResult.Plan == null ? "" : _lastResult.Plan.TesseractLanguage;
+            return string.Join("|", new[]
+            {
+                sourcePath,
+                _lastResult.GetHashCode().ToString(System.Globalization.CultureInfo.InvariantCulture),
+                mode.ToString(),
+                exportPath,
+                planLanguage,
+                PreservePageBreaks ? "PreservePageBreaks=true" : "PreservePageBreaks=false",
+                EnableExperimentalTableReconstruction ? "ExperimentalTables=true" : "ExperimentalTables=false"
+            });
+        }
+
+        private bool TryCopyGeneratedWordDocxFromCache(string signature, string targetTempPath)
+        {
+            if (string.IsNullOrWhiteSpace(signature) ||
+                !string.Equals(signature, _lastGeneratedWordDocxSignature, StringComparison.Ordinal) ||
+                string.IsNullOrWhiteSpace(_lastGeneratedWordDocxPath) ||
+                !File.Exists(_lastGeneratedWordDocxPath))
+                return false;
+
+            try
+            {
+                ValidateDocx(_lastGeneratedWordDocxPath);
+                File.Copy(_lastGeneratedWordDocxPath, targetTempPath, true);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LoggingService.Warning("Could not reuse cached Word export: " + ex.Message);
+                ClearGeneratedWordCache();
+                return false;
+            }
+        }
+
+        private void SaveGeneratedWordDocxToCache(string sourcePath, string signature)
+        {
+            if (string.IsNullOrWhiteSpace(sourcePath) || string.IsNullOrWhiteSpace(signature) || !File.Exists(sourcePath))
+                return;
+
+            try
+            {
+                string cacheDir = Path.Combine(Path.GetTempPath(), "PdfToWordConverter.WordCache");
+                Directory.CreateDirectory(cacheDir);
+                string cachePath = Path.Combine(cacheDir, "word-" + Guid.NewGuid().ToString("N") + ".docx");
+                File.Copy(sourcePath, cachePath, true);
+                ClearGeneratedWordCache();
+                _lastGeneratedWordDocxPath = cachePath;
+                _lastGeneratedWordDocxSignature = signature;
+            }
+            catch (Exception ex)
+            {
+                LoggingService.Warning("Could not cache generated Word export: " + ex.Message);
+            }
+        }
+
+        private void ClearGeneratedWordCache()
+        {
+            string path = _lastGeneratedWordDocxPath;
+            _lastGeneratedWordDocxPath = null;
+            _lastGeneratedWordDocxSignature = null;
+            TryDeleteFile(path);
+        }
+
+        private void LogWordSaveFailure(Exception ex)
+        {
+            Exception root = GetRootException(ex);
+            AppendLog("WordSaveExceptionType=" + (root == null ? "" : root.GetType().FullName));
+            AppendLog("WordSaveExceptionMessage=" + (root == null ? "" : root.Message));
+            AppendLog("WordSaveSucceeded=false");
+        }
+
+        private static Exception GetRootException(Exception ex)
+        {
+            if (ex == null)
+                return null;
+
+            while (ex.InnerException != null)
+                ex = ex.InnerException;
+            return ex;
+        }
+
         private static void ReplaceOutputFile(string tempPath, string finalPath)
         {
             if (string.IsNullOrWhiteSpace(tempPath) || !File.Exists(tempPath))
@@ -1841,20 +2232,136 @@ namespace PdfToWordConverter.ViewModels
                     File.Replace(tempPath, finalPath, null);
                     return;
                 }
-                catch
+                catch (Exception replaceEx)
                 {
-                    File.Delete(finalPath);
+                    if (IsLikelyOutputFileLockException(replaceEx))
+                        throw CreateOutputFileLockedException(replaceEx);
+
+                    try
+                    {
+                        File.Delete(finalPath);
+                    }
+                    catch (Exception deleteEx)
+                    {
+                        if (IsLikelyOutputFileLockException(deleteEx))
+                            throw CreateOutputFileLockedException(deleteEx);
+                        throw;
+                    }
                 }
             }
 
-            File.Move(tempPath, finalPath);
+            try
+            {
+                File.Move(tempPath, finalPath);
+            }
+            catch (Exception moveEx)
+            {
+                if (IsLikelyOutputFileLockException(moveEx))
+                    throw CreateOutputFileLockedException(moveEx);
+                throw;
+            }
         }
 
-        private static Task<Tuple<int, int, int, int>> SaveDirectSelectableTextWordAsync(
+        private static IOException CreateOutputFileLockedException(Exception inner)
+        {
+            return new IOException("Output file is open or locked. Close it and try again.", inner);
+        }
+
+        private static bool IsLikelyOutputFileLockException(Exception ex)
+        {
+            return ex is IOException || ex is UnauthorizedAccessException;
+        }
+
+        private sealed class ExperimentalGeometryCell
+        {
+            public string Text { get; set; } = "";
+            public string RawText { get; set; } = "";
+            public double X { get; set; }
+            public double Y { get; set; }
+            public double Width { get; set; }
+            public double Height { get; set; }
+        }
+
+        private sealed class ExperimentalGeometryTable
+        {
+            public int PageIndex { get; set; }
+            public IList<List<string>> Rows { get; set; } = new List<List<string>>();
+            public IList<List<string>> RawRows { get; set; } = new List<List<string>>();
+            public IList<string> UsedTextSequence { get; set; } = new List<string>();
+            public IList<int> ColumnWidthsTwips { get; set; } = new List<int>();
+            public int TableWidthTwips { get; set; }
+            public bool IsRightToLeft { get; set; }
+            public int ColumnCount { get; set; }
+            public int RowCount { get; set; }
+            public int MultiColumnRowCount { get; set; }
+            public double AverageColumnsPerRow { get; set; }
+            public double ColumnAlignmentScore { get; set; }
+            public double VerticalSpacingScore { get; set; }
+            public double ConfidenceScore { get; set; }
+            public string RejectReason { get; set; } = "";
+        }
+
+        private sealed class ExperimentalGeometryDiagnostics
+        {
+            public int PagesScanned { get; set; }
+            public int LinesScanned { get; set; }
+            public int XClusters { get; set; }
+            public int MultiColumnRows { get; set; }
+            public int CandidateTables { get; set; }
+            public int AcceptedTables { get; set; }
+            public IList<ExperimentalGeometryTable> RejectedCandidates { get; set; } = new List<ExperimentalGeometryTable>();
+            public string SkipReason { get; set; } = "LowConfidence";
+        }
+
+        private sealed class DirectTextWordSaveResult
+        {
+            public int RemovedRepeatedLines { get; set; }
+            public int RemovedPageNumbers { get; set; }
+            public int RtlParagraphs { get; set; }
+            public int LtrParagraphs { get; set; }
+            public int TablesDetected { get; set; }
+            public int TableRows { get; set; }
+            public int TableColumns { get; set; }
+            public int GeometryPagesScanned { get; set; }
+            public int GeometryLinesScanned { get; set; }
+            public int GeometryXClusters { get; set; }
+            public int GeometryMultiColumnRows { get; set; }
+            public int GeometryCandidateTables { get; set; }
+            public int GeometryAcceptedTables { get; set; }
+            public int GeometryWrittenTables { get; set; }
+            public int GeometryTableMaterializationFailed { get; set; }
+            public int GeometryRtlCellsChecked { get; set; }
+            public int GeometryRtlCellsRepaired { get; set; }
+            public int GeometryRtlCellsStillUnsafe { get; set; }
+            public int GeometryTablesSkippedRepairedRtl { get; set; }
+            public int GeometryTablesSkippedUnsafeText { get; set; }
+            public int GeometryTablesSkippedBadSizing { get; set; }
+            public string GeometryTableWidthMode { get; set; } = "";
+            public string GeometryTableCellWidthMode { get; set; } = "";
+            public string GeometryTableFontSize { get; set; } = "";
+            public string GeometryUnsafeCellSamples { get; set; } = "";
+            public string GeometryRtlCellRepairSamples { get; set; } = "";
+            public string GeometryTableMaterializationRejectReasons { get; set; } = "";
+            public string GeometryCandidateTopScores { get; set; } = "";
+            public string GeometryCandidateRejectReasons { get; set; } = "";
+            public string GeometrySkipReason { get; set; } = "LowConfidence";
+
+            public int Item1 { get { return RemovedRepeatedLines; } }
+            public int Item2 { get { return RemovedPageNumbers; } }
+            public int Item3 { get { return RtlParagraphs; } }
+            public int Item4 { get { return LtrParagraphs; } }
+            public int Item5 { get { return TablesDetected; } }
+            public int Item6 { get { return TableRows; } }
+            public int Item7 { get { return TableColumns; } }
+        }
+
+        private static Task<DirectTextWordSaveResult> SaveDirectSelectableTextWordAsync(
             string text,
             string savePath,
             bool documentRtl,
             bool preservePageBreaks,
+            NativePdfLayoutResult nativeLayout,
+            bool enableExperimentalTableReconstruction,
             CancellationToken ct)
         {
             return Task.Run(() =>
@@ -1990,6 +2497,1239 @@ namespace PdfToWordConverter.ViewModels
                     return (double)arabicScript / scriptCharacters >= 0.20;
                 }
 
+                var tableRtlRepair = new NativeRtlTextRepairService();
+                var tableTextQuality = new NativeTextQualityValidator();
+                const int GeometryTableFontHalfPoints = 18;
+                const int MinimumGeometryCellWidthTwips = 720;
+
+                double MedianValue(IList<double> values, double fallback)
+                {
+                    if (values == null || values.Count == 0)
+                        return fallback;
+                    var ordered = values.OrderBy(x => x).ToList();
+                    int mid = ordered.Count / 2;
+                    return ordered.Count % 2 == 1
+                        ? ordered[mid]
+                        : (ordered[mid - 1] + ordered[mid]) / 2.0;
+                }
+
+                string NormalizeExperimentalTableLine(string line)
+                {
+                    return NormalizeBoundaryLine(line);
+                }
+
+                int CountWords(string textValue)
+                {
+                    int count = 0;
+                    bool inWord = false;
+                    foreach (char c in textValue ?? "")
+                    {
+                        if (char.IsWhiteSpace(c))
+                        {
+                            inWord = false;
+                            continue;
+                        }
+
+                        if (!inWord)
+                        {
+                            count++;
+                            inWord = true;
+                        }
+                    }
+
+                    return count;
+                }
+
+                bool IsLongProseLine(string textValue)
+                {
+                    string trimmed = (textValue ?? "").Trim();
+                    if (trimmed.Length == 0)
+                        return false;
+                    return trimmed.Length > 90 || CountWords(trimmed) > 14;
+                }
+
+                ExperimentalGeometryCell BuildLineGeometryCell(TextLineModel line)
+                {
+                    return new ExperimentalGeometryCell
+                    {
+                        Text = line.Text ?? "",
+                        RawText = line.Runs == null
+                            ? line.Text ?? ""
+                            : string.Join(" ", line.Runs.Select(r => string.IsNullOrEmpty(r.RawText) ? r.Text : r.RawText).Where(t => !string.IsNullOrWhiteSpace(t))),
+                        X = line.X,
+                        Y = line.Y,
+                        Width = Math.Max(1, line.Width),
+                        Height = Math.Max(1, line.Height)
+                    };
+                }
+
+                ExperimentalGeometryCell BuildRunGroupGeometryCell(IList<TextRunModel> runs, IList<TextRunModel> sourceRuns)
+                {
+                    var ordered = runs.OrderBy(r => r.X).ToList();
+                    double left = ordered.Min(r => r.X);
+                    double top = ordered.Max(r => r.Y + r.Height);
+                    double right = ordered.Max(r => r.X + r.Width);
+                    double bottom = ordered.Min(r => r.Y);
+                    var grouped = new HashSet<TextRunModel>(runs);
+                    return new ExperimentalGeometryCell
+                    {
+                        Text = string.Join(" ", (sourceRuns ?? runs).Where(r => grouped.Contains(r)).Select(r => r.Text ?? "").Where(t => !string.IsNullOrWhiteSpace(t))),
+                        RawText = string.Join(" ", ordered.Select(r => string.IsNullOrEmpty(r.RawText) ? r.Text : r.RawText).Where(t => !string.IsNullOrWhiteSpace(t))),
+                        X = left,
+                        Y = bottom,
+                        Width = Math.Max(1, right - left),
+                        Height = Math.Max(1, top - bottom)
+                    };
+                }
+
+                IList<ExperimentalGeometryCell> BuildLineGeometryCells(TextLineModel line)
+                {
+                    var cells = new List<ExperimentalGeometryCell>();
+                    if (line == null || string.IsNullOrWhiteSpace(line.Text))
+                        return cells;
+
+                    var sourceRuns = line.Runs == null
+                        ? new List<TextRunModel>()
+                        : line.Runs.Where(r => r != null && !string.IsNullOrWhiteSpace(r.Text)).ToList();
+                    var runs = sourceRuns.OrderBy(r => r.X).ToList();
+                    if (runs.Count < 2)
+                    {
+                        cells.Add(BuildLineGeometryCell(line));
+                        return cells;
+                    }
+
+                    var gaps = new List<double>();
+                    for (int i = 1; i < runs.Count; i++)
+                        gaps.Add(runs[i].X - (runs[i - 1].X + runs[i - 1].Width));
+
+                    double medianGap = MedianValue(gaps.Where(g => g > 0).ToList(), 0);
+                    double medianRunWidth = MedianValue(runs.Select(r => Math.Max(1, r.Width)).ToList(), 20);
+                    double gapThreshold = Math.Max(18.0, Math.Max(medianRunWidth * 0.75, medianGap * 3.0));
+                    var groups = new List<List<TextRunModel>>();
+                    var current = new List<TextRunModel> { runs[0] };
+                    for (int i = 1; i < runs.Count; i++)
+                    {
+                        double gap = runs[i].X - (runs[i - 1].X + runs[i - 1].Width);
+                        if (gap > gapThreshold)
+                        {
+                            groups.Add(current);
+                            current = new List<TextRunModel>();
+                        }
+
+                        current.Add(runs[i]);
+                    }
+                    groups.Add(current);
+
+                    if (groups.Count < 2)
+                    {
+                        cells.Add(BuildLineGeometryCell(line));
+                        return cells;
+                    }
+
+                    foreach (var group in groups)
+                        cells.Add(BuildRunGroupGeometryCell(group, sourceRuns));
+                    return cells;
+                }
+
+                IList<ExperimentalGeometryCell> CollectPageGeometryCells(PageModel page, out int meaningfulLineCount)
+                {
+                    var cells = new List<ExperimentalGeometryCell>();
+                    meaningfulLineCount = 0;
+                    if (page == null || page.Blocks == null)
+                        return cells;
+
+                    foreach (var block in page.Blocks)
+                    {
+                        if (block == null || block.Lines == null)
+                            continue;
+
+                        foreach (var line in block.Lines)
+                        {
+                            if (line != null && !string.IsNullOrWhiteSpace(line.Text))
+                                meaningfulLineCount++;
+                            foreach (var cell in BuildLineGeometryCells(line))
+                            {
+                                if (!string.IsNullOrWhiteSpace(cell.Text))
+                                    cells.Add(cell);
+                            }
+                        }
+                    }
+
+                    return cells;
+                }
+
+                IList<List<ExperimentalGeometryCell>> GroupGeometryRows(IList<ExperimentalGeometryCell> cells)
+                {
+                    var rowGroups = new List<List<ExperimentalGeometryCell>>();
+                    if (cells == null || cells.Count == 0)
+                        return rowGroups;
+
+                    double medianHeight = MedianValue(cells.Select(c => c.Height).Where(h => h > 0).ToList(), 12);
+                    double yTolerance = Math.Max(3.0, medianHeight * 0.70);
+                    foreach (var cell in cells.OrderByDescending(c => c.Y + c.Height / 2.0).ThenBy(c => c.X))
+                    {
+                        double center = cell.Y + cell.Height / 2.0;
+                        var row = rowGroups.FirstOrDefault(g => Math.Abs(g.Average(c => c.Y + c.Height / 2.0) - center) <= yTolerance);
+                        if (row == null)
+                        {
+                            row = new List<ExperimentalGeometryCell>();
+                            rowGroups.Add(row);
+                        }
+
+                        row.Add(cell);
+                    }
+
+                    return rowGroups
+                        .Select(g => g.OrderBy(c => c.X).ToList())
+                        .Where(g => g.Count >= 2)
+                        .OrderByDescending(g => g.Average(c => c.Y + c.Height / 2.0))
+                        .ToList();
+                }
+
+                double GeometryColumnTolerance(IList<ExperimentalGeometryCell> cells, double pageWidth)
+                {
+                    double safePageWidth = pageWidth > 0 ? pageWidth : 612;
+                    double medianWidth = MedianValue((cells ?? new List<ExperimentalGeometryCell>()).Select(c => c.Width).Where(w => w > 0).ToList(), safePageWidth * 0.06);
+                    return Math.Max(10.0, Math.Max(safePageWidth * 0.035, medianWidth * 0.60));
+                }
+
+                List<double> ClusterGeometryColumns(IList<ExperimentalGeometryCell> cells, double pageWidth)
+                {
+                    var anchors = new List<double>();
+                    if (cells == null || cells.Count == 0)
+                        return anchors;
+
+                    double xTolerance = GeometryColumnTolerance(cells, pageWidth);
+                    foreach (var cell in cells.OrderBy(c => c.X))
+                    {
+                        double start = cell.X;
+                        double center = cell.X + cell.Width / 2.0;
+                        int existing = -1;
+                        for (int i = 0; i < anchors.Count; i++)
+                        {
+                            if (Math.Abs(anchors[i] - start) <= xTolerance ||
+                                Math.Abs(anchors[i] - center) <= xTolerance)
+                            {
+                                existing = i;
+                                break;
+                            }
+                        }
+
+                        if (existing < 0)
+                            anchors.Add(start);
+                        else
+                            anchors[existing] = (anchors[existing] + start) / 2.0;
+                    }
+
+                    return anchors.OrderBy(x => x).ToList();
+                }
+
+                IList<List<ExperimentalGeometryCell>> CopyRowRun(IList<List<ExperimentalGeometryCell>> rows, int startIndex, int count)
+                {
+                    return rows.Skip(startIndex).Take(count).Select(r => r.ToList()).ToList();
+                }
+
+                IList<List<List<ExperimentalGeometryCell>>> SplitCompactRowRuns(IList<List<ExperimentalGeometryCell>> rows, double pageHeight)
+                {
+                    var runs = new List<List<List<ExperimentalGeometryCell>>>();
+                    if (rows == null || rows.Count == 0)
+                        return runs;
+
+                    double medianHeight = MedianValue(rows.SelectMany(r => r.Select(c => c.Height)).Where(h => h > 0).ToList(), 12);
+                    double safePageHeight = pageHeight > 0 ? pageHeight : 792;
+                    double gapThreshold = Math.Max(42.0, Math.Max(medianHeight * 4.5, safePageHeight * 0.055));
+                    int start = 0;
+                    for (int i = 1; i < rows.Count; i++)
+                    {
+                        double previousCenter = rows[i - 1].Average(c => c.Y + c.Height / 2.0);
+                        double currentCenter = rows[i].Average(c => c.Y + c.Height / 2.0);
+                        double gap = Math.Abs(previousCenter - currentCenter);
+                        if (gap > gapThreshold)
+                        {
+                            if (i - start >= 3)
+                                runs.Add(CopyRowRun(rows, start, i - start).ToList());
+                            start = i;
+                        }
+                    }
+
+                    if (rows.Count - start >= 3)
+                        runs.Add(CopyRowRun(rows, start, rows.Count - start).ToList());
+
+                    return runs;
+                }
+
+                double DistanceToColumn(ExperimentalGeometryCell cell, double anchor)
+                {
+                    if (cell == null)
+                        return double.MaxValue;
+                    double startDistance = Math.Abs(cell.X - anchor);
+                    double centerDistance = Math.Abs((cell.X + cell.Width / 2.0) - anchor);
+                    return Math.Min(startDistance, centerDistance);
+                }
+
+                int CalculateUsableTableWidthTwips(double pageWidthPoints)
+                {
+                    double safePageWidth = pageWidthPoints > 0 ? pageWidthPoints : 612;
+                    double usablePoints = Math.Max(216, safePageWidth - 144);
+                    return Math.Max(4320, (int)Math.Round(usablePoints * 20.0));
+                }
+
+                IList<int> NormalizeColumnWidthsTwips(IList<double> columnWidthsPoints, int tableWidthTwips)
+                {
+                    var widths = new List<int>();
+                    if (columnWidthsPoints == null || columnWidthsPoints.Count == 0 || tableWidthTwips <= 0)
+                        return widths;
+
+                    var positiveWidths = columnWidthsPoints.Select(w => Math.Max(1.0, w)).ToList();
+                    double total = positiveWidths.Sum();
+                    int minWidth = Math.Min(MinimumGeometryCellWidthTwips, Math.Max(240, tableWidthTwips / positiveWidths.Count));
+                    foreach (double width in positiveWidths)
+                        widths.Add(Math.Max(minWidth, (int)Math.Round(width / total * tableWidthTwips)));
+
+                    int sum = widths.Sum();
+                    while (sum > tableWidthTwips)
+                    {
+                        int index = -1;
+                        int widest = 0;
+                        for (int i = 0; i < widths.Count; i++)
+                        {
+                            if (widths[i] > minWidth && widths[i] > widest)
+                            {
+                                widest = widths[i];
+                                index = i;
+                            }
+                        }
+
+                        if (index < 0)
+                            break;
+                        widths[index]--;
+                        sum--;
+                    }
+
+                    int addIndex = 0;
+                    while (sum < tableWidthTwips && widths.Count > 0)
+                    {
+                        widths[addIndex % widths.Count]++;
+                        addIndex++;
+                        sum++;
+                    }
+
+                    return widths;
+                }
+
+                IList<int> BuildColumnWidthsTwips(IList<double> columnStarts, IList<ExperimentalGeometryCell> cells, int tableWidthTwips)
+                {
+                    var widthsPoints = new List<double>();
+                    if (columnStarts == null || columnStarts.Count == 0)
+                        return widthsPoints.Select(w => (int)w).ToList();
+
+                    double localRight = cells == null || cells.Count == 0
+                        ? columnStarts.Max() + 60
+                        : cells.Max(c => c.X + c.Width);
+                    double fallbackWidth = MedianValue((cells ?? new List<ExperimentalGeometryCell>()).Select(c => c.Width).Where(w => w > 0).ToList(), 60);
+                    for (int i = 0; i < columnStarts.Count; i++)
+                    {
+                        double next = i + 1 < columnStarts.Count ? columnStarts[i + 1] : localRight;
+                        widthsPoints.Add(Math.Max(24.0, next - columnStarts[i]));
+                    }
+
+                    for (int i = 0; i < widthsPoints.Count; i++)
+                    {
+                        if (widthsPoints[i] <= 24.0)
+                            widthsPoints[i] = Math.Max(24.0, fallbackWidth);
+                    }
+
+                    return NormalizeColumnWidthsTwips(widthsPoints, tableWidthTwips);
+                }
+
+                ExperimentalGeometryTable BuildRejectedGeometryCandidate(int pageIndex, IList<List<ExperimentalGeometryCell>> rowRun, string reason)
+                {
+                    return new ExperimentalGeometryTable
+                    {
+                        PageIndex = pageIndex,
+                        RowCount = rowRun == null ? 0 : rowRun.Count,
+                        RejectReason = reason,
+                        ConfidenceScore = 0
+                    };
+                }
+
+                bool TryBuildCoordinateTable(int pageIndex, IList<List<ExperimentalGeometryCell>> rowRun, double pageWidth, out ExperimentalGeometryTable table)
+                {
+                    table = null;
+                    if (rowRun == null || rowRun.Count < 3)
+                    {
+                        table = BuildRejectedGeometryCandidate(pageIndex, rowRun, "RowsLessThan3");
+                        return false;
+                    }
+
+                    var rowGaps = new List<double>();
+                    for (int i = 1; i < rowRun.Count; i++)
+                    {
+                        double previousCenter = rowRun[i - 1].Average(c => c.Y + c.Height / 2.0);
+                        double currentCenter = rowRun[i].Average(c => c.Y + c.Height / 2.0);
+                        rowGaps.Add(Math.Abs(previousCenter - currentCenter));
+                    }
+
+                    double medianHeight = MedianValue(rowRun.SelectMany(r => r.Select(c => c.Height)).Where(h => h > 0).ToList(), 12);
+                    double medianGap = MedianValue(rowGaps, medianHeight * 1.7);
+                    double safePageWidth = pageWidth > 0 ? pageWidth : 612;
+                    double verticalThreshold = Math.Max(56.0, medianHeight * 5.0);
+
+                    var rowTexts = rowRun.Select(r => string.Join(" ", r.Select(c => c.Text ?? "").Where(t => !string.IsNullOrWhiteSpace(t)))).ToList();
+                    if (rowTexts.Count(x => IsLongProseLine(x)) * 2 >= rowTexts.Count)
+                    {
+                        table = BuildRejectedGeometryCandidate(pageIndex, rowRun, "MostlyLongProse");
+                        return false;
+                    }
+
+                    var allCells = rowRun.SelectMany(r => r).ToList();
+                    if (allCells.Count < 6 || allCells.Count(c => IsLongProseLine(c.Text)) * 2 >= allCells.Count)
+                    {
+                        table = BuildRejectedGeometryCandidate(pageIndex, rowRun, "MostlyLongProse");
+                        return false;
+                    }
+
+                    double xTolerance = GeometryColumnTolerance(allCells, safePageWidth);
+                    int tableWidthTwips = CalculateUsableTableWidthTwips(safePageWidth);
+                    var columnAnchors = ClusterGeometryColumns(allCells, safePageWidth);
+                    var repeatedColumns = columnAnchors
+                        .Select(anchor => new
+                        {
+                            X = anchor,
+                            Count = rowRun.Count(row => row.Any(c => DistanceToColumn(c, anchor) <= xTolerance))
+                        })
+                        .Where(c => c.Count >= 1)
+                        .OrderByDescending(c => c.Count)
+                        .ThenBy(c => c.X)
+                        .Take(6)
+                        .OrderBy(c => c.X)
+                        .ToList();
+                    var columnWidthsTwips = BuildColumnWidthsTwips(repeatedColumns.Select(c => c.X).ToList(), allCells, tableWidthTwips);
+                    if (repeatedColumns.Count < 2 || repeatedColumns.Count > 6)
+                    {
+                        table = BuildRejectedGeometryCandidate(pageIndex, rowRun, "ColumnsOutside2To6");
+                        table.ColumnCount = repeatedColumns.Count;
+                        return false;
+                    }
+
+                    var rows = new List<List<string>>();
+                    var rawRows = new List<List<string>>();
+                    var populatedCounts = new List<int>();
+                    var alignmentScores = new List<double>();
+                    foreach (var row in rowRun)
+                    {
+                        var values = Enumerable.Repeat("", repeatedColumns.Count).ToList();
+                        var rawValues = Enumerable.Repeat("", repeatedColumns.Count).ToList();
+                        foreach (var cell in row)
+                        {
+                            int columnIndex = -1;
+                            double bestDistance = double.MaxValue;
+                            for (int i = 0; i < repeatedColumns.Count; i++)
+                            {
+                                double distance = DistanceToColumn(cell, repeatedColumns[i].X);
+                                if (distance <= xTolerance && distance < bestDistance)
+                                {
+                                    columnIndex = i;
+                                    bestDistance = distance;
+                                }
+                            }
+
+                            if (columnIndex < 0)
+                                continue;
+
+                            string cellText = (cell.Text ?? "").Trim();
+                            string rawCellText = string.IsNullOrWhiteSpace(cell.RawText)
+                                ? cellText
+                                : cell.RawText.Trim();
+                            if (cellText.Length == 0)
+                                continue;
+                            alignmentScores.Add(1.0 - Math.Min(1.0, bestDistance / Math.Max(1.0, xTolerance)));
+                            values[columnIndex] = string.IsNullOrWhiteSpace(values[columnIndex])
+                                ? cellText
+                                : values[columnIndex] + " " + cellText;
+                            rawValues[columnIndex] = string.IsNullOrWhiteSpace(rawValues[columnIndex])
+                                ? rawCellText
+                                : rawValues[columnIndex] + " " + rawCellText;
+                        }
+
+                        int populated = values.Count(v => !string.IsNullOrWhiteSpace(v));
+                        populatedCounts.Add(populated);
+                        if (populated >= 1)
+                        {
+                            rows.Add(values);
+                            rawRows.Add(rawValues);
+                        }
+                    }
+
+                    int multiColumnRows = populatedCounts.Count(c => c >= 2);
+                    double averageColumnsPerRow = populatedCounts.Count == 0 ? 0 : populatedCounts.Average();
+                    double columnAlignmentScore = alignmentScores.Count == 0 ? 0 : alignmentScores.Average();
+                    double verticalSpacingScore = rowGaps.Count == 0 ? 0 : (double)rowGaps.Count(g => g <= Math.Max(verticalThreshold, medianGap * 2.4)) / rowGaps.Count;
+                    double populatedRowScore = Math.Min(1.0, multiColumnRows / 3.0);
+                    double sparseFillScore = repeatedColumns.Count == 0 ? 0 : Math.Min(1.0, averageColumnsPerRow / repeatedColumns.Count);
+                    double confidence = (columnAlignmentScore * 0.35) +
+                                        (verticalSpacingScore * 0.25) +
+                                        (populatedRowScore * 0.25) +
+                                        (sparseFillScore * 0.15);
+
+                    table = new ExperimentalGeometryTable
+                    {
+                        PageIndex = pageIndex,
+                        Rows = rows,
+                        RawRows = rawRows,
+                        UsedTextSequence = rows
+                            .SelectMany(r => r)
+                            .Select(NormalizeExperimentalTableLine)
+                            .Where(t => t.Length > 0)
+                            .ToList(),
+                        ColumnWidthsTwips = columnWidthsTwips,
+                        TableWidthTwips = tableWidthTwips,
+                        IsRightToLeft = rows.Any(row => row.Any(cell => ShouldUseRtlParagraph(cell))),
+                        ColumnCount = repeatedColumns.Count,
+                        RowCount = rowRun.Count,
+                        MultiColumnRowCount = multiColumnRows,
+                        AverageColumnsPerRow = averageColumnsPerRow,
+                        ColumnAlignmentScore = columnAlignmentScore,
+                        VerticalSpacingScore = verticalSpacingScore,
+                        ConfidenceScore = confidence
+                    };
+
+                    if (rows.Count < 3)
+                    {
+                        table.RejectReason = "RowsLessThan3";
+                        return false;
+                    }
+
+                    if (multiColumnRows < 3)
+                    {
+                        table.RejectReason = "NotEnoughMultiColumnRows";
+                        return false;
+                    }
+
+                    if (table.UsedTextSequence.Count < multiColumnRows * 2)
+                    {
+                        table.RejectReason = "SparseTextSequence";
+                        return false;
+                    }
+
+                    if (confidence < 0.35)
+                    {
+                        table.RejectReason = "ConfidenceBelow0.35";
+                        return false;
+                    }
+
+                    table.RejectReason = "";
+                    return true;
+                }
+
+                IList<ExperimentalGeometryTable> DetectCoordinateTables(NativePdfLayoutResult layout, ExperimentalGeometryDiagnostics diagnostics)
+                {
+                    var tables = new List<ExperimentalGeometryTable>();
+                    if (diagnostics == null)
+                        diagnostics = new ExperimentalGeometryDiagnostics();
+                    if (layout == null || layout.Pages == null)
+                    {
+                        diagnostics.SkipReason = "NotEnoughXClusters";
+                        return tables;
+                    }
+
+                    bool sawEnoughXClusters = false;
+                    bool sawEnoughMultiColumnRows = false;
+                    bool sawEnoughConsecutiveRows = false;
+                    for (int pageIndex = 0; pageIndex < layout.Pages.Count; pageIndex++)
+                    {
+                        var page = layout.Pages[pageIndex];
+                        diagnostics.PagesScanned++;
+                        int meaningfulLineCount;
+                        var cells = CollectPageGeometryCells(page, out meaningfulLineCount);
+                        diagnostics.LinesScanned += meaningfulLineCount;
+                        if (cells.Count < 6)
+                            continue;
+
+                        var xClusters = ClusterGeometryColumns(cells, page == null ? 0 : page.Width);
+                        diagnostics.XClusters += xClusters.Count;
+                        if (xClusters.Count >= 2)
+                            sawEnoughXClusters = true;
+
+                        var rows = GroupGeometryRows(cells);
+                        diagnostics.MultiColumnRows += rows.Count;
+                        if (rows.Count >= 3)
+                            sawEnoughMultiColumnRows = true;
+                        if (rows.Count < 3)
+                            continue;
+
+                        foreach (var rowRun in SplitCompactRowRuns(rows, page == null ? 0 : page.Height))
+                        {
+                            if (rowRun.Count >= 3)
+                                sawEnoughConsecutiveRows = true;
+                            ExperimentalGeometryTable table;
+                            diagnostics.CandidateTables++;
+                            if (TryBuildCoordinateTable(pageIndex, rowRun, page == null ? 0 : page.Width, out table))
+                            {
+                                tables.Add(table);
+                                diagnostics.AcceptedTables++;
+                            }
+                            else if (table != null)
+                            {
+                                diagnostics.RejectedCandidates.Add(table);
+                            }
+                        }
+                    }
+
+                    if (tables.Count == 0)
+                    {
+                        if (!sawEnoughXClusters)
+                            diagnostics.SkipReason = "NotEnoughXClusters";
+                        else if (!sawEnoughMultiColumnRows)
+                            diagnostics.SkipReason = "NotEnoughMultiColumnRows";
+                        else if (!sawEnoughConsecutiveRows)
+                            diagnostics.SkipReason = "NotEnoughConsecutiveRows";
+                        else
+                            diagnostics.SkipReason = "LowConfidence";
+                    }
+                    else
+                    {
+                        diagnostics.SkipReason = "";
+                    }
+
+                    return tables;
+                }
+
+                string FormatCandidateScores(ExperimentalGeometryDiagnostics diagnostics)
+                {
+                    if (diagnostics == null || diagnostics.RejectedCandidates == null || diagnostics.RejectedCandidates.Count == 0)
+                        return "none";
+
+                    return string.Join(",",
+                        diagnostics.RejectedCandidates
+                            .OrderByDescending(c => c.ConfidenceScore)
+                            .Take(5)
+                            .Select(c => c.ConfidenceScore.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)));
+                }
+
+                string FormatCandidateRejectReasons(ExperimentalGeometryDiagnostics diagnostics)
+                {
+                    if (diagnostics == null || diagnostics.RejectedCandidates == null || diagnostics.RejectedCandidates.Count == 0)
+                        return "none";
+
+                    return string.Join(",",
+                        diagnostics.RejectedCandidates
+                            .OrderByDescending(c => c.ConfidenceScore)
+                            .Take(5)
+                            .Select(c => string.IsNullOrWhiteSpace(c.RejectReason) ? "LowConfidence" : c.RejectReason));
+                }
+
+                string FormatMaterializationRejectReasons(IList<string> reasons)
+                {
+                    if (reasons == null || reasons.Count == 0)
+                        return "none";
+
+                    return string.Join(",", reasons.Take(5));
+                }
+
+                string ShortUnsafeCellSample(string textValue)
+                {
+                    string sample = NormalizeExperimentalTableLine(textValue);
+                    if (sample.Length <= 40)
+                        return sample;
+                    return sample.Substring(0, 40);
+                }
+
+                string FormatUnsafeCellSamples(IList<string> samples)
+                {
+                    if (samples == null || samples.Count == 0)
+                        return "none";
+
+                    return string.Join(" | ", samples.Take(3));
+                }
+
+                string FormatRepairCellSamples(IList<string> samples)
+                {
+                    if (samples == null || samples.Count == 0)
+                        return "none";
+
+                    return string.Join(" | ", samples.Take(3));
+                }
+
+                void AddUnsafeCellSample(IList<string> samples, string sample)
+                {
+                    if (samples == null || samples.Count >= 3 || string.IsNullOrWhiteSpace(sample))
+                        return;
+                    samples.Add(sample);
+                }
+
+                void AddRepairCellSample(IList<string> samples, string rawText, string repairedText)
+                {
+                    if (samples == null || samples.Count >= 3)
+                        return;
+                    string rawSample = ShortUnsafeCellSample(rawText);
+                    string repairedSample = ShortUnsafeCellSample(repairedText);
+                    if (string.IsNullOrWhiteSpace(rawSample) || string.IsNullOrWhiteSpace(repairedSample))
+                        return;
+                    samples.Add(rawSample + "=>" + repairedSample);
+                }
+
+                bool IsUnsafeRtlCellText(string textValue)
+                {
+                    if (string.IsNullOrWhiteSpace(textValue) || !RtlTextService.ContainsRtl(textValue))
+                        return false;
+
+                    if (RtlTextService.ContainsLikelyReversedRtlText(textValue))
+                        return true;
+
+                    if (tableTextQuality.IsLikelyVisualOrderLine(textValue))
+                        return true;
+
+                    var quality = tableTextQuality.Evaluate(textValue);
+                    if (quality != null &&
+                        (quality.NeedsRepair || quality.SuspiciousRtlLines > 0 || quality.LikelyReversedTokens > 0))
+                        return true;
+
+                    return tableTextQuality
+                        .GetTokenScores(textValue)
+                        .Any(score => score != null && score.IsRepairCandidate);
+                }
+
+                bool HasResidualVisualOrderMarker(string textValue)
+                {
+                    var markerTokens = NormalizeExperimentalTableLine(textValue)
+                        .Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                    foreach (string token in markerTokens)
+                    {
+                        string normalizedToken = NativeTextQualityValidator.NormalizeArabicToken(token);
+                        if (string.Equals(normalizedToken, "\u0647\u067E", StringComparison.Ordinal) ||
+                            string.Equals(normalizedToken, "\u062E\u0645", StringComparison.Ordinal))
+                            return true;
+                    }
+
+                    return false;
+                }
+
+                bool IsStrictUnsafeRepairedRtlCellText(string textValue)
+                {
+                    if (string.IsNullOrWhiteSpace(textValue) || !RtlTextService.ContainsRtl(textValue))
+                        return false;
+
+                    if (IsUnsafeRtlCellText(textValue))
+                        return true;
+
+                    if (HasResidualVisualOrderMarker(textValue))
+                        return true;
+
+                    return tableTextQuality
+                        .GetTokenScores(textValue)
+                        .Any(score => score != null && (score.IsRepairCandidate || score.IsAmbiguousRepairCandidate));
+                }
+
+                bool TryGetSafeTableCellText(
+                    string rawText,
+                    string plainText,
+                    out string safeText,
+                    out bool checkedRtl,
+                    out bool repairedRtl,
+                    out bool stillUnsafe,
+                    out string unsafeSample)
+                {
+                    unsafeSample = "";
+                    checkedRtl = false;
+                    repairedRtl = false;
+                    stillUnsafe = false;
+                    string rawCellText = RtlTextService.NormalizeExtractedText(rawText ?? "", RtlLanguage.Auto, DigitMode.PreserveOriginal).Trim();
+                    safeText = RtlTextService.NormalizeExtractedText(plainText ?? "", RtlLanguage.Auto, DigitMode.PreserveOriginal).Trim();
+                    if (safeText.Length == 0)
+                        return true;
+
+                    bool rawRtl = RtlTextService.ContainsRtl(rawCellText);
+                    bool safeRtl = RtlTextService.ContainsRtl(safeText);
+                    checkedRtl = rawRtl || safeRtl;
+                    if (checkedRtl)
+                    {
+                        var repair = tableRtlRepair.RepairText(safeText, true);
+                        safeText = RtlTextService.NormalizeExtractedText(repair.Text ?? safeText, RtlLanguage.Auto, DigitMode.PreserveOriginal).Trim();
+                    }
+
+                    if (IsStrictUnsafeRepairedRtlCellText(safeText))
+                    {
+                        stillUnsafe = checkedRtl;
+                        unsafeSample = ShortUnsafeCellSample(safeText);
+                        return false;
+                    }
+
+                    repairedRtl = checkedRtl &&
+                                  IsUnsafeRtlCellText(rawCellText) &&
+                                  !string.Equals(NormalizeExperimentalTableLine(rawCellText), NormalizeExperimentalTableLine(safeText), StringComparison.Ordinal);
+                    return true;
+                }
+
+                bool TrySanitizeTableRows(
+                    ExperimentalGeometryTable table,
+                    out string reason,
+                    out string unsafeSample,
+                    ref int rtlCellsChecked,
+                    ref int rtlCellsRepaired,
+                    ref int rtlCellsStillUnsafe,
+                    IList<string> repairSamples)
+                {
+                    reason = "";
+                    unsafeSample = "";
+                    if (table == null || table.Rows == null)
+                        return true;
+
+                    var safeRows = new List<List<string>>();
+                    for (int rowIndex = 0; rowIndex < table.Rows.Count; rowIndex++)
+                    {
+                        var row = table.Rows[rowIndex];
+                        var rawRow = table.RawRows != null && rowIndex < table.RawRows.Count ? table.RawRows[rowIndex] : row;
+                        var safeRow = new List<string>();
+                        int columnCount = row == null ? 0 : row.Count;
+                        for (int columnIndex = 0; columnIndex < columnCount; columnIndex++)
+                        {
+                            string cell = row[columnIndex];
+                            string rawCell = rawRow != null && columnIndex < rawRow.Count ? rawRow[columnIndex] : cell;
+                            string safeCell;
+                            bool checkedRtl;
+                            bool repairedRtl;
+                            bool stillUnsafe;
+                            if (!TryGetSafeTableCellText(rawCell, cell, out safeCell, out checkedRtl, out repairedRtl, out stillUnsafe, out unsafeSample))
+                            {
+                                if (stillUnsafe)
+                                    rtlCellsStillUnsafe++;
+                                reason = "UnsafeRtlCellText";
+                                return false;
+                            }
+                            if (checkedRtl)
+                                rtlCellsChecked++;
+                            if (repairedRtl)
+                            {
+                                rtlCellsRepaired++;
+                                AddRepairCellSample(repairSamples, rawCell, safeCell);
+                                if (documentRtl)
+                                {
+                                    reason = "RepairedRtlCellText";
+                                    unsafeSample = ShortUnsafeCellSample(rawCell);
+                                    return false;
+                                }
+                            }
+                            safeRow.Add(safeCell);
+                        }
+                        safeRows.Add(safeRow);
+                    }
+
+                    table.Rows = safeRows;
+                    table.UsedTextSequence = safeRows
+                        .SelectMany(r => r)
+                        .Select(NormalizeExperimentalTableLine)
+                        .Where(t => t.Length > 0)
+                        .ToList();
+                    table.IsRightToLeft = safeRows.Any(row => row.Any(cell => ShouldUseRtlParagraph(cell)));
+                    return true;
+                }
+
+                bool CanMaterializeTable(
+                    ExperimentalGeometryTable table,
+                    out string reason,
+                    out string unsafeSample,
+                    ref int rtlCellsChecked,
+                    ref int rtlCellsRepaired,
+                    ref int rtlCellsStillUnsafe,
+                    IList<string> repairSamples)
+                {
+                    reason = "";
+                    unsafeSample = "";
+                    if (table == null)
+                    {
+                        reason = "NullTable";
+                        return false;
+                    }
+
+                    if (!TrySanitizeTableRows(table, out reason, out unsafeSample, ref rtlCellsChecked, ref rtlCellsRepaired, ref rtlCellsStillUnsafe, repairSamples))
+                        return false;
+
+                    if (table.Rows == null || table.Rows.Count < 3)
+                    {
+                        reason = "RowsLessThan3";
+                        return false;
+                    }
+
+                    int columnCount = Math.Max(table.ColumnCount, table.Rows.Count == 0 ? 0 : table.Rows.Max(r => r == null ? 0 : r.Count));
+                    if (columnCount < 2)
+                    {
+                        reason = "ColumnsLessThan2";
+                        return false;
+                    }
+
+                    if (table.TableWidthTwips <= 0 ||
+                        table.ColumnWidthsTwips == null ||
+                        table.ColumnWidthsTwips.Count != columnCount ||
+                        table.ColumnWidthsTwips.Any(w => w <= 0))
+                    {
+                        reason = "BadSizing";
+                        return false;
+                    }
+
+                    int widthSum = table.ColumnWidthsTwips.Sum();
+                    if (Math.Abs(widthSum - table.TableWidthTwips) > Math.Max(2, table.ColumnWidthsTwips.Count))
+                    {
+                        reason = "BadSizing";
+                        return false;
+                    }
+
+                    if (table.Rows.Count(row => row != null && row.Count(cell => !string.IsNullOrWhiteSpace(cell)) >= 2) < 3)
+                    {
+                        reason = "NotEnoughMultiColumnRows";
+                        return false;
+                    }
+
+                    return true;
+                }
+
+                Table BuildDirectTextTable(ExperimentalGeometryTable geometryTable, ref int rtlParagraphCount, ref int ltrParagraphCount)
+                {
+                    var rows = geometryTable == null ? new List<List<string>>() : geometryTable.Rows;
+                    int columnCount = Math.Max(geometryTable == null ? 0 : geometryTable.ColumnCount, rows.Count == 0 ? 0 : rows.Max(x => x.Count));
+                    var columnWidths = geometryTable == null || geometryTable.ColumnWidthsTwips == null
+                        ? new List<int>()
+                        : geometryTable.ColumnWidthsTwips.ToList();
+                    if (columnWidths.Count != columnCount || columnWidths.Sum() <= 0)
+                        columnWidths = NormalizeColumnWidthsTwips(Enumerable.Repeat(1.0, Math.Max(1, columnCount)).ToList(), geometryTable == null ? 9360 : geometryTable.TableWidthTwips).ToList();
+                    int tableWidth = geometryTable == null || geometryTable.TableWidthTwips <= 0 ? columnWidths.Sum() : geometryTable.TableWidthTwips;
+
+                    var table = new Table();
+                    table.AppendChild(new TableProperties(
+                        new TableWidth { Width = tableWidth.ToString(System.Globalization.CultureInfo.InvariantCulture), Type = TableWidthUnitValues.Dxa },
+                        geometryTable != null && geometryTable.IsRightToLeft
+                            ? new TableJustification { Val = TableRowAlignmentValues.Right }
+                            : new TableJustification { Val = TableRowAlignmentValues.Left },
+                        new TableBorders(
+                            new TopBorder { Val = BorderValues.Single, Size = 4U },
+                            new LeftBorder { Val = BorderValues.Single, Size = 4U },
+                            new BottomBorder { Val = BorderValues.Single, Size = 4U },
+                            new RightBorder { Val = BorderValues.Single, Size = 4U },
+                            new InsideHorizontalBorder { Val = BorderValues.Single, Size = 4U },
+                            new InsideVerticalBorder { Val = BorderValues.Single, Size = 4U }),
+                        new TableLayout { Type = TableLayoutValues.Fixed },
+                        new TableCellMarginDefault(
+                            new TopMargin { Width = "40", Type = TableWidthUnitValues.Dxa },
+                            new TableCellLeftMargin { Width = 60, Type = TableWidthValues.Dxa },
+                            new BottomMargin { Width = "40", Type = TableWidthUnitValues.Dxa },
+                            new TableCellRightMargin { Width = 60, Type = TableWidthValues.Dxa })));
+
+                    var grid = new TableGrid();
+                    for (int i = 0; i < columnCount; i++)
+                        grid.Append(new GridColumn { Width = columnWidths[Math.Min(i, columnWidths.Count - 1)].ToString(System.Globalization.CultureInfo.InvariantCulture) });
+                    table.Append(grid);
+
+                    foreach (var row in rows)
+                    {
+                        var tableRow = new TableRow();
+                        for (int columnIndex = 0; columnIndex < columnCount; columnIndex++)
+                        {
+                            string cellText = row != null && columnIndex < row.Count ? row[columnIndex] : "";
+                            bool cellRtl = ShouldUseRtlParagraph(cellText);
+                            var cell = new TableCell();
+                            int cellWidth = columnWidths[Math.Min(columnIndex, columnWidths.Count - 1)];
+                            cell.Append(new TableCellProperties(new TableCellWidth
+                            {
+                                Width = cellWidth.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                                Type = TableWidthUnitValues.Dxa
+                            }));
+                            cell.Append(BuildDirectTextParagraph(cellText, cellRtl, GeometryTableFontHalfPoints.ToString(System.Globalization.CultureInfo.InvariantCulture), "0"));
+                            tableRow.Append(cell);
+                            if (cellRtl)
+                                rtlParagraphCount++;
+                            else
+                                ltrParagraphCount++;
+                        }
+
+                        table.Append(tableRow);
+                    }
+
+                    return table;
+                }
+
+                void AppendDirectTextParagraph(
+                    Body body,
+                    string line,
+                    ref bool wroteParagraph,
+                    ref bool pendingBlankParagraph,
+                    ref int rtlParagraphCount,
+                    ref int ltrParagraphCount)
+                {
+                    if (pendingBlankParagraph)
+                    {
+                        body.Append(BuildDirectTextParagraph("", false));
+                        pendingBlankParagraph = false;
+                    }
+
+                    bool paragraphRtl = ShouldUseRtlParagraph(line);
+                    body.Append(BuildDirectTextParagraph(line, paragraphRtl));
+                    if (paragraphRtl)
+                        rtlParagraphCount++;
+                    else
+                        ltrParagraphCount++;
+                    wroteParagraph = true;
+                }
+
+                bool TryMatchTableAt(IList<string> lines, int startIndex, ExperimentalGeometryTable table, out int nextIndex)
+                {
+                    nextIndex = startIndex;
+                    if (lines == null || table == null || table.UsedTextSequence == null || table.UsedTextSequence.Count == 0)
+                        return false;
+
+                    int index = startIndex;
+                    foreach (string expected in table.UsedTextSequence)
+                    {
+                        if (index >= lines.Count)
+                            return false;
+
+                        string actual = NormalizeExperimentalTableLine(lines[index]);
+                        if (!string.Equals(actual, expected, StringComparison.Ordinal))
+                            return false;
+
+                        index++;
+                    }
+
+                    nextIndex = index;
+                    return true;
+                }
+
+                bool IsTableStartLine(string line, ExperimentalGeometryTable table)
+                {
+                    if (table == null || table.UsedTextSequence == null || table.UsedTextSequence.Count == 0)
+                        return false;
+                    string actual = NormalizeExperimentalTableLine(line);
+                    return actual.Length > 0 &&
+                           string.Equals(actual, table.UsedTextSequence.FirstOrDefault(), StringComparison.Ordinal);
+                }
+
+                bool TryAppendMaterializedTable(
+                    Body body,
+                    ExperimentalGeometryTable table,
+                    ref bool wroteParagraph,
+                    ref bool pendingBlankParagraph,
+                    ref int rtlParagraphCount,
+                    ref int ltrParagraphCount,
+                    ref int tableCount,
+                    ref int totalTableRows,
+                    ref int tableColumnCount,
+                    ref int materializationFailed,
+                    IList<string> materializationRejectReasons,
+                    IList<string> unsafeCellSampleLog,
+                    ref int rtlCellsChecked,
+                    ref int rtlCellsRepaired,
+                    ref int rtlCellsStillUnsafe,
+                    IList<string> repairSamples)
+                {
+                    string reason;
+                    string unsafeSample;
+                    if (!CanMaterializeTable(table, out reason, out unsafeSample, ref rtlCellsChecked, ref rtlCellsRepaired, ref rtlCellsStillUnsafe, repairSamples))
+                    {
+                        materializationFailed++;
+                        if (materializationRejectReasons != null)
+                            materializationRejectReasons.Add(reason);
+                        if (string.Equals(reason, "UnsafeRtlCellText", StringComparison.Ordinal))
+                            AddUnsafeCellSample(unsafeCellSampleLog, unsafeSample);
+                        return false;
+                    }
+
+                    try
+                    {
+                        if (pendingBlankParagraph)
+                        {
+                            body.Append(BuildDirectTextParagraph("", false));
+                            pendingBlankParagraph = false;
+                        }
+
+                        body.Append(BuildDirectTextTable(table, ref rtlParagraphCount, ref ltrParagraphCount));
+                        tableCount++;
+                        totalTableRows += table.Rows.Count;
+                        tableColumnCount = Math.Max(tableColumnCount, Math.Max(table.ColumnCount, table.Rows.Max(row => row == null ? 0 : row.Count)));
+                        wroteParagraph = true;
+                        return true;
+                    }
+                    catch
+                    {
+                        materializationFailed++;
+                        if (materializationRejectReasons != null)
+                            materializationRejectReasons.Add("AppendFailed");
+                        return false;
+                    }
+                }
+
+                void AppendCleanedFallbackLines(
+                    Body body,
+                    IList<string> lines,
+                    IList<ExperimentalGeometryTable> pageTables,
+                    ref bool wroteParagraph,
+                    ref bool pendingBlankParagraph,
+                    ref int rtlParagraphCount,
+                    ref int ltrParagraphCount,
+                    ref int tableCount,
+                    ref int totalTableRows,
+                    ref int tableColumnCount,
+                    ref int materializationFailed,
+                    IList<string> materializationRejectReasons,
+                    IList<string> unsafeCellSampleLog,
+                    ref int rtlCellsChecked,
+                    ref int rtlCellsRepaired,
+                    ref int rtlCellsStillUnsafe,
+                    IList<string> repairSamples)
+                {
+                    var remainingTables = pageTables == null
+                        ? new List<ExperimentalGeometryTable>()
+                        : pageTables.ToList();
+                    var looseSkipLines = new Dictionary<string, int>(StringComparer.Ordinal);
+
+                    void AddLooseSkipLines(ExperimentalGeometryTable table)
+                    {
+                        if (table == null || table.UsedTextSequence == null)
+                            return;
+                        foreach (string key in table.UsedTextSequence.Where(t => !string.IsNullOrWhiteSpace(t)))
+                        {
+                            int count;
+                            looseSkipLines.TryGetValue(key, out count);
+                            looseSkipLines[key] = count + 1;
+                        }
+                    }
+
+                    bool ConsumeLooseSkipLine(string line)
+                    {
+                        string key = NormalizeExperimentalTableLine(line);
+                        if (key.Length == 0)
+                            return false;
+                        int count;
+                        if (!looseSkipLines.TryGetValue(key, out count) || count <= 0)
+                            return false;
+                        if (count == 1)
+                            looseSkipLines.Remove(key);
+                        else
+                            looseSkipLines[key] = count - 1;
+                        return true;
+                    }
+
+                    bool HasTableStartLine(IList<string> sourceLines, ExperimentalGeometryTable table)
+                    {
+                        return sourceLines != null && sourceLines.Any(line => IsTableStartLine(line, table));
+                    }
+
+                    foreach (var table in remainingTables.ToList())
+                    {
+                        if (HasTableStartLine(lines, table))
+                            continue;
+
+                        if (TryAppendMaterializedTable(
+                            body,
+                            table,
+                            ref wroteParagraph,
+                            ref pendingBlankParagraph,
+                            ref rtlParagraphCount,
+                            ref ltrParagraphCount,
+                            ref tableCount,
+                            ref totalTableRows,
+                            ref tableColumnCount,
+                            ref materializationFailed,
+                            materializationRejectReasons,
+                            unsafeCellSampleLog,
+                            ref rtlCellsChecked,
+                            ref rtlCellsRepaired,
+                            ref rtlCellsStillUnsafe,
+                            repairSamples))
+                            AddLooseSkipLines(table);
+                        remainingTables.Remove(table);
+                    }
+
+                    int index = 0;
+                    while (index < lines.Count)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        string line = lines[index];
+                        if (string.IsNullOrWhiteSpace(line))
+                        {
+                            pendingBlankParagraph = wroteParagraph;
+                            index++;
+                            continue;
+                        }
+
+                        var block = new List<string>();
+                        while (index < lines.Count && !string.IsNullOrWhiteSpace(lines[index]))
+                        {
+                            block.Add(lines[index]);
+                            index++;
+                        }
+
+                        int blockIndex = 0;
+                        while (blockIndex < block.Count)
+                        {
+                            if (ConsumeLooseSkipLine(block[blockIndex]))
+                            {
+                                blockIndex++;
+                                continue;
+                            }
+
+                            ExperimentalGeometryTable matchedTable = null;
+                            int nextBlockIndex = blockIndex;
+                            bool exactMatch = false;
+                            foreach (var table in remainingTables)
+                            {
+                                if (TryMatchTableAt(block, blockIndex, table, out nextBlockIndex))
+                                {
+                                    matchedTable = table;
+                                    exactMatch = true;
+                                    break;
+                                }
+
+                                if (IsTableStartLine(block[blockIndex], table))
+                                {
+                                    matchedTable = table;
+                                    break;
+                                }
+                            }
+
+                            if (matchedTable != null)
+                            {
+                                remainingTables.Remove(matchedTable);
+                                if (TryAppendMaterializedTable(
+                                    body,
+                                    matchedTable,
+                                    ref wroteParagraph,
+                                    ref pendingBlankParagraph,
+                                    ref rtlParagraphCount,
+                                    ref ltrParagraphCount,
+                                    ref tableCount,
+                                    ref totalTableRows,
+                                    ref tableColumnCount,
+                                    ref materializationFailed,
+                                    materializationRejectReasons,
+                                    unsafeCellSampleLog,
+                                    ref rtlCellsChecked,
+                                    ref rtlCellsRepaired,
+                                    ref rtlCellsStillUnsafe,
+                                    repairSamples))
+                                {
+                                    if (exactMatch)
+                                        blockIndex = nextBlockIndex;
+                                    else
+                                    {
+                                        AddLooseSkipLines(matchedTable);
+                                        ConsumeLooseSkipLine(block[blockIndex]);
+                                        blockIndex++;
+                                    }
+                                    continue;
+                                }
+                            }
+
+                            AppendDirectTextParagraph(
+                                body,
+                                block[blockIndex],
+                                ref wroteParagraph,
+                                ref pendingBlankParagraph,
+                                ref rtlParagraphCount,
+                                ref ltrParagraphCount);
+                            blockIndex++;
+                        }
+                    }
+                }
+
                 Dictionary<int, int> BuildContentOrdinals(IList<string> lines, out int contentCount)
                 {
                     var ordinals = new Dictionary<int, int>();
@@ -2065,6 +3805,33 @@ namespace PdfToWordConverter.ViewModels
                 int removedPageNumbers = 0;
                 int rtlParagraphs = 0;
                 int ltrParagraphs = 0;
+                int tablesDetected = 0;
+                int tableRowsWritten = 0;
+                int tableColumnsWritten = 0;
+                int tableMaterializationFailed = 0;
+                int geometryRtlCellsChecked = 0;
+                int geometryRtlCellsRepaired = 0;
+                int geometryRtlCellsStillUnsafe = 0;
+                var tableMaterializationRejectReasons = new List<string>();
+                var unsafeCellSamples = new List<string>();
+                var repairCellSamples = new List<string>();
+                var experimentalTablesByPage = new Dictionary<int, List<ExperimentalGeometryTable>>();
+                var geometryDiagnostics = new ExperimentalGeometryDiagnostics();
+                if (enableExperimentalTableReconstruction)
+                {
+                    foreach (var table in DetectCoordinateTables(nativeLayout, geometryDiagnostics))
+                    {
+                        List<ExperimentalGeometryTable> pageTables;
+                        if (!experimentalTablesByPage.TryGetValue(table.PageIndex, out pageTables))
+                        {
+                            pageTables = new List<ExperimentalGeometryTable>();
+                            experimentalTablesByPage[table.PageIndex] = pageTables;
+                        }
+
+                        pageTables.Add(table);
+                    }
+                }
+
                 using (var document = WordprocessingDocument.Create(savePath, WordprocessingDocumentType.Document))
                 {
                     var main = document.AddMainDocumentPart();
@@ -2072,6 +3839,7 @@ namespace PdfToWordConverter.ViewModels
                     var body = main.Document.Body;
                     bool wroteParagraph = false;
                     bool pendingBlankParagraph = false;
+
                     for (int pageIndex = 0; pageIndex < pages.Count; pageIndex++)
                     {
                         var page = pages[pageIndex];
@@ -2080,6 +3848,7 @@ namespace PdfToWordConverter.ViewModels
                         if (preservePageBreaks && pageIndex > 0 && wroteParagraph)
                             body.Append(new Paragraph(new Run(new Break { Type = BreakValues.Page })));
 
+                        var cleanedLines = new List<string>();
                         for (int lineIndex = 0; lineIndex < page.Count; lineIndex++)
                         {
                             ct.ThrowIfCancellationRequested();
@@ -2107,28 +3876,59 @@ namespace PdfToWordConverter.ViewModels
                                 continue;
                             }
 
-                            if (string.IsNullOrWhiteSpace(line))
-                            {
-                                pendingBlankParagraph = wroteParagraph;
-                                continue;
-                            }
-
-                            if (pendingBlankParagraph)
-                            {
-                                body.Append(BuildDirectTextParagraph("", false));
-                                pendingBlankParagraph = false;
-                            }
-
-                            bool paragraphRtl = ShouldUseRtlParagraph(line);
-                            body.Append(BuildDirectTextParagraph(line, paragraphRtl));
-                            if (paragraphRtl)
-                                rtlParagraphs++;
-                            else
-                                ltrParagraphs++;
-                            wroteParagraph = true;
+                            cleanedLines.Add(line);
                         }
 
+                        List<ExperimentalGeometryTable> pageTables;
+                        experimentalTablesByPage.TryGetValue(pageIndex, out pageTables);
+                        AppendCleanedFallbackLines(
+                            body,
+                            cleanedLines,
+                            pageTables,
+                            ref wroteParagraph,
+                            ref pendingBlankParagraph,
+                            ref rtlParagraphs,
+                            ref ltrParagraphs,
+                            ref tablesDetected,
+                            ref tableRowsWritten,
+                            ref tableColumnsWritten,
+                            ref tableMaterializationFailed,
+                            tableMaterializationRejectReasons,
+                            unsafeCellSamples,
+                            ref geometryRtlCellsChecked,
+                            ref geometryRtlCellsRepaired,
+                            ref geometryRtlCellsStillUnsafe,
+                            repairCellSamples);
                         pendingBlankParagraph = false;
+                    }
+
+                    if (enableExperimentalTableReconstruction)
+                    {
+                        foreach (var extraPage in experimentalTablesByPage.Where(item => item.Key >= pages.Count).OrderBy(item => item.Key))
+                        {
+                            if (preservePageBreaks && wroteParagraph)
+                                body.Append(new Paragraph(new Run(new Break { Type = BreakValues.Page })));
+
+                            AppendCleanedFallbackLines(
+                                body,
+                                new List<string>(),
+                                extraPage.Value,
+                                ref wroteParagraph,
+                                ref pendingBlankParagraph,
+                                ref rtlParagraphs,
+                                ref ltrParagraphs,
+                                ref tablesDetected,
+                                ref tableRowsWritten,
+                                ref tableColumnsWritten,
+                                ref tableMaterializationFailed,
+                                tableMaterializationRejectReasons,
+                                unsafeCellSamples,
+                                ref geometryRtlCellsChecked,
+                                ref geometryRtlCellsRepaired,
+                                ref geometryRtlCellsStillUnsafe,
+                                repairCellSamples);
+                            pendingBlankParagraph = false;
+                        }
                     }
 
                     if (!wroteParagraph)
@@ -2136,17 +3936,63 @@ namespace PdfToWordConverter.ViewModels
 
                     main.Document.Save();
                 }
-                return Tuple.Create(removedRepeatedLines, removedPageNumbers, rtlParagraphs, ltrParagraphs);
+                if (enableExperimentalTableReconstruction && tablesDetected == 0 && string.IsNullOrWhiteSpace(geometryDiagnostics.SkipReason))
+                    geometryDiagnostics.SkipReason = "LowConfidence";
+
+                return new DirectTextWordSaveResult
+                {
+                    RemovedRepeatedLines = removedRepeatedLines,
+                    RemovedPageNumbers = removedPageNumbers,
+                    RtlParagraphs = rtlParagraphs,
+                    LtrParagraphs = ltrParagraphs,
+                    TablesDetected = tablesDetected,
+                    TableRows = tableRowsWritten,
+                    TableColumns = tableColumnsWritten,
+                    GeometryPagesScanned = geometryDiagnostics.PagesScanned,
+                    GeometryLinesScanned = geometryDiagnostics.LinesScanned,
+                    GeometryXClusters = geometryDiagnostics.XClusters,
+                    GeometryMultiColumnRows = geometryDiagnostics.MultiColumnRows,
+                    GeometryCandidateTables = geometryDiagnostics.CandidateTables,
+                    GeometryAcceptedTables = geometryDiagnostics.AcceptedTables,
+                    GeometryWrittenTables = tablesDetected,
+                    GeometryTableMaterializationFailed = tableMaterializationFailed,
+                    GeometryRtlCellsChecked = geometryRtlCellsChecked,
+                    GeometryRtlCellsRepaired = geometryRtlCellsRepaired,
+                    GeometryRtlCellsStillUnsafe = geometryRtlCellsStillUnsafe,
+                    GeometryTablesSkippedRepairedRtl = tableMaterializationRejectReasons.Count(reason => string.Equals(reason, "RepairedRtlCellText", StringComparison.Ordinal)),
+                    GeometryTablesSkippedUnsafeText = tableMaterializationRejectReasons.Count(reason => string.Equals(reason, "UnsafeRtlCellText", StringComparison.Ordinal)),
+                    GeometryTablesSkippedBadSizing = tableMaterializationRejectReasons.Count(reason => string.Equals(reason, "BadSizing", StringComparison.Ordinal)),
+                    GeometryTableWidthMode = enableExperimentalTableReconstruction ? "FixedPageWidth" : "",
+                    GeometryTableCellWidthMode = enableExperimentalTableReconstruction ? "FromLocalGeometry" : "",
+                    GeometryTableFontSize = enableExperimentalTableReconstruction ? "9pt" : "",
+                    GeometryUnsafeCellSamples = enableExperimentalTableReconstruction ? FormatUnsafeCellSamples(unsafeCellSamples) : "",
+                    GeometryRtlCellRepairSamples = enableExperimentalTableReconstruction ? FormatRepairCellSamples(repairCellSamples) : "",
+                    GeometryTableMaterializationRejectReasons = FormatMaterializationRejectReasons(tableMaterializationRejectReasons),
+                    GeometryCandidateTopScores = FormatCandidateScores(geometryDiagnostics),
+                    GeometryCandidateRejectReasons = FormatCandidateRejectReasons(geometryDiagnostics),
+                    GeometrySkipReason = string.IsNullOrWhiteSpace(geometryDiagnostics.SkipReason) ? "LowConfidence" : geometryDiagnostics.SkipReason
+                };
             }, ct);
         }
 
         private static Paragraph BuildDirectTextParagraph(string text, bool rtl)
         {
+            return BuildDirectTextParagraph(text, rtl, "22", "80");
+        }
+
+        private static Paragraph BuildDirectTextParagraph(string text, bool rtl, string fontHalfPoints, string spacingAfter)
+        {
             var paragraph = new Paragraph();
             var paragraphProperties = new ParagraphProperties();
             if (rtl)
                 paragraphProperties.Append(new BiDi());
-            paragraphProperties.Append(new SpacingBetweenLines { Before = "0", After = "80", Line = "240", LineRule = LineSpacingRuleValues.Auto });
+            paragraphProperties.Append(new SpacingBetweenLines
+            {
+                Before = "0",
+                After = string.IsNullOrWhiteSpace(spacingAfter) ? "80" : spacingAfter,
+                Line = "240",
+                LineRule = LineSpacingRuleValues.Auto
+            });
             if (rtl)
             {
                 paragraphProperties.Append(new Justification { Val = JustificationValues.Right });
@@ -2159,9 +4005,10 @@ namespace PdfToWordConverter.ViewModels
             paragraph.ParagraphProperties = paragraphProperties;
 
             var runProperties = new RunProperties();
+            string size = string.IsNullOrWhiteSpace(fontHalfPoints) ? "22" : fontHalfPoints;
             runProperties.Append(new RunFonts { Ascii = "Calibri", HighAnsi = "Calibri", ComplexScript = "Arial" });
-            runProperties.Append(new FontSize { Val = "22" });
-            runProperties.Append(new FontSizeComplexScript { Val = "22" });
+            runProperties.Append(new FontSize { Val = size });
+            runProperties.Append(new FontSizeComplexScript { Val = size });
             if (rtl)
                 runProperties.Append(new RightToLeftText());
 
@@ -2267,7 +4114,9 @@ namespace PdfToWordConverter.ViewModels
         {
             if (ex == null) return "An unexpected error occurred.";
             string message = ex.Message ?? "";
-            string lower = message.ToLowerInvariant();
+            Exception root = GetRootException(ex);
+            string rootMessage = root == null ? "" : (root.Message ?? "");
+            string lower = (message + " " + rootMessage).ToLowerInvariant();
 
             if (lower.Contains("native layout") ||
                 lower.Contains("native pdf layout") ||
@@ -2289,6 +4138,11 @@ namespace PdfToWordConverter.ViewModels
 
             if (ex is PdfProcessingException || lower.Contains("encrypted") || lower.Contains("damaged"))
                 return "Could not read this PDF. It may be encrypted or damaged.";
+
+            if (lower.Contains("open or locked") ||
+                lower.Contains("being used by another process") ||
+                lower.Contains("process cannot access"))
+                return "Output file is open or locked. Close it and try again.";
 
             if (lower.Contains("not writable") || lower.Contains("access") || lower.Contains("permission"))
                 return "The selected output folder is not writable.";
@@ -2312,6 +4166,7 @@ namespace PdfToWordConverter.ViewModels
             _settings.ForceRtl = false;
             _settings.PreservePageBreaks = PreservePageBreaks;
             _settings.StrictRtlValidation = StrictRtlValidation;
+            _settings.EnableExperimentalTableReconstruction = EnableExperimentalTableReconstruction;
             _settings.DigitMode = SelectedDigitMode;
             _settings.DefaultConversionProfile = "AutoDetect";
             _settings.DefaultConversionMode = SelectedMode == null ? ConversionMode.AutoSmart.ToString() : SelectedMode.Mode.ToString();
@@ -2394,6 +4249,14 @@ namespace PdfToWordConverter.ViewModels
         {
             foreach (var option in DocumentLanguages)
                 option.IsSelected = string.Equals(option.Name, SelectedDocumentLanguage, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private bool IsAutoDetectDocumentLanguage()
+        {
+            return string.Equals(
+                NormalizeVisibleDocumentLanguage(SelectedDocumentLanguage),
+                OcrLanguageMapper.AutoDetect,
+                StringComparison.OrdinalIgnoreCase);
         }
 
         private bool LooksLikeRtlLanguageSelection()

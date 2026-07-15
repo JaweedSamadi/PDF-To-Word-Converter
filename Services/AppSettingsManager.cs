@@ -113,7 +113,8 @@ namespace PdfToWordConverter.Services
                 "DefaultConversionMode=" + settings.DefaultConversionMode,
                 "ThemeMode=" + settings.ThemeMode,
                 "LogFilePath=" + NormalizeLogPath(settings.LogFilePath),
-                "LastOutputFolder=" + settings.LastOutputFolder
+                "LastOutputFolder=" + settings.LastOutputFolder,
+                "EnableExperimentalTableReconstruction=" + settings.EnableExperimentalTableReconstruction.ToString(CultureInfo.InvariantCulture)
             };
         }
 
@@ -201,6 +202,9 @@ namespace PdfToWordConverter.Services
                 case "LastOutputFolder":
                 case "OutputFolder":
                     settings.LastOutputFolder = value;
+                    break;
+                case "EnableExperimentalTableReconstruction":
+                    settings.EnableExperimentalTableReconstruction = ParseBool(value, settings.EnableExperimentalTableReconstruction);
                     break;
             }
         }

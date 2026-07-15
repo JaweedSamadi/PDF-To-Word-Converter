@@ -27,6 +27,7 @@ namespace PdfToWordConverter.Models
         public string ThemeMode          { get; set; } = "Light";
         public string LogFilePath        { get; set; } = "";
         public string LastOutputFolder   { get; set; } = "";
+        public bool   EnableExperimentalTableReconstruction { get; set; } = false;
     }
 
     public enum ConversionMode
@@ -113,6 +114,34 @@ namespace PdfToWordConverter.Models
         public string LanguageUsed { get; set; } = "";
         public bool IsRtl { get; set; }
         public IList<string> Warnings { get; set; } = new List<string>();
+        public OcrPageLayout Layout { get; set; }
+        public string OcrPreprocessingApplied { get; set; } = "";
+        public string OcrPrimaryLanguage { get; set; } = "";
+        public string OcrPageSegModeSelected { get; set; } = "";
+        public int OcrEnglishLineFallbacks { get; set; }
+        public int OcrRejectedLatinTokens { get; set; }
+        public double OcrLayoutConfidence { get; set; }
+        public bool OcrLayoutFallbackUsed { get; set; }
+    }
+
+    public class OcrPageLayout
+    {
+        public int PageNumber { get; set; }
+        public double PageWidth { get; set; }
+        public double PageHeight { get; set; }
+        public IList<OcrLayoutLine> Lines { get; set; } = new List<OcrLayoutLine>();
+        public bool HasLines => Lines != null && Lines.Count > 0;
+    }
+
+    public class OcrLayoutLine
+    {
+        public string Text { get; set; } = "";
+        public double X { get; set; }
+        public double Y { get; set; }
+        public double Width { get; set; }
+        public double Height { get; set; }
+        public float Confidence { get; set; }
+        public bool IsRtl { get; set; }
     }
 
     public class ConversionRequest
@@ -223,6 +252,7 @@ namespace PdfToWordConverter.Models
         public bool UsedNativeLayoutPath            { get; set; }
         public bool UsedOcr                         { get; set; }
         public bool UsedDirectSelectableTextFallback { get; set; }
+        public bool UsedNativePlainTextFallback     { get; set; }
         public bool UsedLegacyExportFallback        { get; set; }
         public PaddleOcrLayoutResult PaddleLayout   { get; set; }
         public IList<string> Warnings               { get; set; } = new List<string>();

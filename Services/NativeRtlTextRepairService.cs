@@ -70,25 +70,38 @@ namespace PdfToWordConverter.Services
             bool lineLooksVisualOrder = false)
         {
             var result = new NativeRtlRepairResult { Text = token ?? "" };
-            if (string.IsNullOrEmpty(token) || !lineIsRightToLeft || !NativeTextQualityValidator.ShouldInspectToken(token))
+            if (string.IsNullOrEmpty(token))
+                return result;
+
+            string normalized = NormalizeForOutput(token);
+
+            string coordinateCandidate = BuildCoordinateCandidate(glyphs);
+            if (!string.IsNullOrWhiteSpace(coordinateCandidate))
+            {
+                result.TokensInspected = 1;
+                if (!string.Equals(coordinateCandidate, normalized, StringComparison.Ordinal))
+                {
+                    result.Text = coordinateCandidate;
+                    result.Changed = true;
+                    result.TokensRepaired = 1;
+                }
+                else if (!string.Equals(normalized, token, StringComparison.Ordinal))
+                {
+                    result.Text = normalized;
+                    result.Changed = true;
+                }
+                return result;
+            }
+
+            if (!lineIsRightToLeft)
+                return result;
+
+            if (!NativeTextQualityValidator.ShouldInspectToken(token))
                 return result;
 
             result.TokensInspected = 1;
-            string normalized = NormalizeForOutput(token);
             string best = normalized;
             var baseScore = _quality.ScoreToken(normalized);
-
-            string coordinateCandidate = BuildCoordinateCandidate(glyphs);
-            if (!string.IsNullOrWhiteSpace(coordinateCandidate) &&
-                !string.Equals(coordinateCandidate, normalized, StringComparison.Ordinal))
-            {
-                var coordinateScore = _quality.ScoreToken(coordinateCandidate);
-                if (coordinateScore.NormalScore >= baseScore.NormalScore + 0.45 &&
-                    coordinateScore.NormalScore >= baseScore.ReversedScore - 0.10)
-                {
-                    best = coordinateCandidate;
-                }
-            }
 
             if (string.Equals(best, normalized, StringComparison.Ordinal))
             {
@@ -160,11 +173,9 @@ namespace PdfToWordConverter.Services
             foreach (var run in line.Runs)
             {
                 if (run == null) continue;
-                if (string.IsNullOrEmpty(run.RawText))
-                    run.RawText = run.Text ?? "";
 
                 NativeRtlRepairResult repaired;
-                if (IsSingleArabicToken(run.Text) && run.Glyphs != null && run.Glyphs.Count > 0)
+                if (HasGlyphs(run))
                     repaired = RepairToken(run.Text, rtl, run.Glyphs, lineLooksVisualOrder);
                 else
                     repaired = RepairText(run.Text, rtl);
@@ -181,6 +192,13 @@ namespace PdfToWordConverter.Services
             line.IsRightToLeft = rtl || RtlTextService.IsDominantRtl(line.Text);
             result.Text = line.Text;
             return result;
+        }
+
+        private static bool HasGlyphs(TextRunModel run)
+        {
+            if (run == null || run.Glyphs == null || run.Glyphs.Count == 0)
+                return false;
+            return run.Glyphs.Any(g => g != null && !string.IsNullOrEmpty(g.Text));
         }
 
         public static string ReverseGraphemes(string text)
@@ -234,16 +252,38 @@ namespace PdfToWordConverter.Services
             if (glyphs == null)
                 return "";
 
-            var ordered = glyphs
+            var available = glyphs
                 .Where(g => g != null && !string.IsNullOrEmpty(g.Text))
-                .OrderByDescending(g => g.X + g.Width / 2.0)
+                .ToList();
+
+            if (available.Count == 0)
+                return "";
+
+            bool rtl = available.Any(g => RtlTextService.ContainsRtl(g.Text)) &&
+                       !available.Any(g => ContainsLatinLetterOrDigit(g.Text));
+            var ordered = (rtl
+                    ? available.OrderByDescending(g => g.X + g.Width / 2.0)
+                    : available.OrderBy(g => g.X + g.Width / 2.0))
                 .Select(g => NormalizeForOutput(g.Text))
                 .ToList();
 
-            if (ordered.Count < 3)
-                return "";
             string candidate = string.Concat(ordered);
-            return NativeTextQualityValidator.ShouldInspectToken(candidate) ? candidate : "";
+            return candidate;
+        }
+
+        private static bool ContainsLatinLetterOrDigit(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return false;
+
+            foreach (char c in text)
+            {
+                if ((c >= 'A' && c <= 'Z') ||
+                    (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9'))
+                    return true;
+            }
+            return false;
         }
 
         private static bool IsSingleArabicToken(string text)
