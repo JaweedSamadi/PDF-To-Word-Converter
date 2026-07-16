@@ -76,9 +76,12 @@ namespace PdfToWordConverter.Tests
                 TestNativeRtlRepairGenericTokens,
                 TestNativeRtlRepairBuildsGlyphTextByDescendingX,
                 TestNativeRtlRepairPreservesEnglishNumbersAndTechnicalTerms,
+                TestNativeRtlRepairRestoresPersianProductiveSuffixZwnj,
                 TestNativeRtlRepairDoesNotReverseWholeLine,
                 TestNativeRtlRepairHasNoProductionSampleHardcoding,
-                TestNativeQualityBlocksUnsafeDocxWithoutSaving,
+                TestNativeWriterSavesReadableUnsafeRtlLayout,
+                TestNativeWriterRejectsEmptyNoTextLayout,
+                TestNativeWriterSectionBreaksDoNotCreateTrailingBlankPage,
                 TestNativeGoodRtlTextDoesNotTripReversedWarning,
                 TestDirectFallbackAllowsSingleSuspiciousRtlLine,
                 TestNativeUnsafeRtlPreservesCoordinatesWhenCleanRepairExists,
@@ -100,7 +103,13 @@ namespace PdfToWordConverter.Tests
                 TestStrictRtlValidationDoesNotFailRepairableNativeText,
                 TestConvertUiHidesDigitsAndDpiWhenNative,
                 TestNativePdfLayoutCreatesPageModel,
+                TestNativeGraphicsExtractionCapturesImagesAndVectorPaths,
+                TestNativeRuledTableDetectionAssignsCellsAndKeepsFallback,
+                TestNativeRuledTableDocxWritesFixedTablesInPageOrder,
+                TestNativePdfLayoutUsesLetterPointSizeForRuns,
                 TestNativeLayoutDocxPreservesRtlAndEnglishTerms,
+                TestNativeAdaptiveFlowWritesParagraphsWithMarginsAndLists,
+                TestNativeFlowListsPreserveTextRunSpaces,
                 TestNativeAbsoluteWriterUsesOneBoxPerLine,
                 TestNativeAbsoluteWriterAddsWordSpacesAndScalesLongLines,
                 TestNativeAbsoluteWriterStripsSubsetFontAndAvoids16PtClipping,
@@ -1349,6 +1358,40 @@ namespace PdfToWordConverter.Tests
             Assert(repaired.Text.Contains("123"), "numbers remain unchanged");
         }
 
+        private static void TestNativeRtlRepairRestoresPersianProductiveSuffixZwnj()
+        {
+            var service = new NativeRtlTextRepairService();
+
+            AssertEqual(
+                "\u062A\u0635\u0645\u06CC\u0645\u200C\u06AF\u06CC\u0631\u06CC",
+                service.RepairText("\u062A\u0635\u0645\u06CC\u0645\u06AF\u06CC\u0631\u06CC", true).Text,
+                "Persian productive suffix گیری gets conservative ZWNJ");
+            AssertEqual(
+                "\u0634\u062E\u0635\u06CC\u200C\u0633\u0627\u0632\u06CC",
+                service.RepairText("\u0634\u062E\u0635\u06CC\u0633\u0627\u0632\u06CC", true).Text,
+                "Persian productive suffix سازی gets conservative ZWNJ");
+            AssertEqual(
+                "\u0627\u0633\u06A9\u0646\u200C\u0634\u062F\u0647",
+                service.RepairText("\u0627\u0633\u06A9\u0646\u0634\u062F\u0647", true).Text,
+                "Persian productive suffix شده gets conservative ZWNJ");
+            AssertEqual(
+                "\u062A\u0635\u0645\u06CC\u0645\u200C\u06AF\u06CC\u0631\u06CC",
+                service.RepairText("\u062A\u0635\u0645\u06CC\u0645\u200C\u06AF\u06CC\u0631\u06CC", true).Text,
+                "existing ZWNJ is preserved");
+            AssertEqual(
+                "\u067E\u0627\u062A\u06D0\u0634\u062F\u0647",
+                service.RepairText("\u067E\u0627\u062A\u06D0\u0634\u062F\u0647", true).Text,
+                "Pashto-shaped words remain unchanged");
+            AssertEqual(
+                "\u0646\u0648\u0634\u062A\u0646",
+                service.RepairText("\u0646\u0648\u0634\u062A\u0646", true).Text,
+                "unrelated Persian word remains unchanged");
+            AssertEqual(
+                "OCR123",
+                service.RepairText("OCR123", true).Text,
+                "Latin and digits remain unchanged");
+        }
+
         private static void TestNativeRtlRepairDoesNotReverseWholeLine()
         {
             string raw = "\u0634\u0632\u0648\u0645\u0622 AI 123 \u06CC\u0639\u0648\u0646\u0635\u0645";
@@ -1377,13 +1420,16 @@ namespace PdfToWordConverter.Tests
             Assert(!production.Contains("\\u06CC\\u0639\\u0648\\u0646\\u0635\\u0645"), "production repair code does not hardcode escaped reversed sample words");
         }
 
-        private static void TestNativeQualityBlocksUnsafeDocxWithoutSaving()
+        private static void TestNativeWriterSavesReadableUnsafeRtlLayout()
         {
             string output = CreateTempDocxPath();
             string badRtl = "\u0634\u0632\u0648\u0645\u0622 \u06CC\u0639\u0648\u0646\u0635\u0645 \u062A\u06CC\u0645\u0647\u0627";
             try
             {
                 var layout = BuildManualNativeLayout(badRtl, true);
+                layout.RtlQualityPassed = false;
+                layout.RtlTokensStillSuspicious = 3;
+                layout.Warnings.Add("Synthetic native quality warning.");
                 var plan = new ResolvedConversionPlan
                 {
                     UseNativeText = true,
@@ -1391,19 +1437,123 @@ namespace PdfToWordConverter.Tests
                     IsRightToLeft = true,
                     RtlLanguage = RtlLanguage.PersianDari
                 };
+                var quality = new NativeTextQualityValidator().EvaluateLayout(layout);
+                Assert(!quality.IsAcceptable, "synthetic readable RTL layout is unsafe according to native quality");
 
-                var ex = AssertThrows<InvalidOperationException>(() =>
-                    new DocxLayoutWriter().SaveAsync(layout, output, plan, true, null, CancellationToken.None)
-                        .GetAwaiter()
-                        .GetResult(),
-                    "unsafe native RTL layout is blocked before DOCX save");
+                new DocxLayoutWriter().SaveAsync(layout, output, plan, true, null, CancellationToken.None)
+                    .GetAwaiter()
+                    .GetResult();
 
-                Assert(ex.Message.Contains("Native RTL text extraction failed quality validation"), "unsafe native RTL shows quality validation error");
-                Assert(!File.Exists(output), "corrupted reversed RTL DOCX is not saved");
+                AssertDocxValidNotEmpty(output, "readable unsafe RTL layout still saves through native writer");
+                string text = ReadDocxText(output);
+                Assert(text.Contains(badRtl), "writer preserves readable native text even when upstream quality warned");
             }
             finally
             {
                 TryDelete(output);
+            }
+        }
+
+        private static void TestNativeWriterRejectsEmptyNoTextLayout()
+        {
+            string output = CreateTempDocxPath();
+            try
+            {
+                var emptyLayout = new NativePdfLayoutResult
+                {
+                    SourceFilePath = "manual-empty-native-test.pdf",
+                    RawPlainText = "",
+                    PlainText = "",
+                    Pages = new List<PageModel>
+                    {
+                        new PageModel
+                        {
+                            PageNumber = 1,
+                            Width = 612,
+                            Height = 792,
+                            Blocks = new List<TextBlockModel>()
+                        }
+                    }
+                };
+
+                var ex = AssertThrows<InvalidOperationException>(() =>
+                    new DocxLayoutWriter().SaveAsync(emptyLayout, output, new ResolvedConversionPlan { UseNativeText = true }, true, null, CancellationToken.None)
+                        .GetAwaiter()
+                        .GetResult(),
+                    "empty native layout is rejected by writer");
+
+                Assert(ex.Message.Contains("does not contain readable text"), "empty native layout reports readable text failure");
+                Assert(!File.Exists(output), "empty native layout does not create DOCX");
+            }
+            finally
+            {
+                TryDelete(output);
+            }
+        }
+
+        private static void TestNativeWriterSectionBreaksDoNotCreateTrailingBlankPage()
+        {
+            string multiOutput = CreateTempDocxPath();
+            string onePageOutput = CreateTempDocxPath();
+            try
+            {
+                var pages = new List<Tuple<double, double>>();
+                for (int i = 0; i < 7; i++)
+                    pages.Add(Tuple.Create(612.0, 792.0));
+                pages.Add(Tuple.Create(700.0, 900.0));
+                var multiPageLayout = BuildPagedNativeLayout(pages);
+                var plan = new ResolvedConversionPlan
+                {
+                    UseNativeText = true,
+                    UseOcr = false,
+                    IsRightToLeft = false,
+                    RtlLanguage = RtlLanguage.English
+                };
+
+                new DocxLayoutWriter().SaveAsync(multiPageLayout, multiOutput, plan, true, null, CancellationToken.None)
+                    .GetAwaiter()
+                    .GetResult();
+
+                AssertDocxValidNotEmpty(multiOutput, "multi-page native DOCX is valid");
+                using (var doc = WordprocessingDocument.Open(multiOutput, false))
+                {
+                    var body = doc.MainDocumentPart.Document.Body;
+                    Assert(body.ChildElements.Last() is SectionProperties, "final body child is the body-level sectPr");
+                    Assert(!string.IsNullOrWhiteSpace(body.Elements<Paragraph>().Last().InnerText), "last paragraph before final sectPr contains page content");
+                    AssertEqual(1, body.Elements<SectionProperties>().Count(), "8-page document has one final body-level sectPr");
+                    AssertEqual(7, body.Elements<Paragraph>().Count(p => p.ParagraphProperties != null && p.ParagraphProperties.GetFirstChild<SectionProperties>() != null), "8 pages create seven paragraph section breaks");
+                    AssertEqual(8, body.Descendants<SectionProperties>().Count(), "8-page document has exactly eight section property records");
+                    var finalSection = body.Elements<SectionProperties>().Single();
+                    var pageSize = finalSection.GetFirstChild<PageSize>();
+                    AssertEqual((UInt32Value)14000U, pageSize.Width, "final body sectPr preserves final page width");
+                    AssertEqual((UInt32Value)18000U, pageSize.Height, "final body sectPr preserves final page height");
+                    var finalMargin = finalSection.GetFirstChild<PageMargin>();
+                    AssertEqual(1080, finalMargin.Top.Value, "final page margin top is preserved");
+                    AssertEqual(1080, finalMargin.Bottom.Value, "final page margin bottom is preserved");
+                }
+
+                var onePageLayout = BuildPagedNativeLayout(new[] { Tuple.Create(700.0, 900.0) });
+                new DocxLayoutWriter().SaveAsync(onePageLayout, onePageOutput, plan, true, null, CancellationToken.None)
+                    .GetAwaiter()
+                    .GetResult();
+
+                AssertDocxValidNotEmpty(onePageOutput, "one-page native DOCX is valid");
+                using (var doc = WordprocessingDocument.Open(onePageOutput, false))
+                {
+                    var body = doc.MainDocumentPart.Document.Body;
+                    Assert(body.ChildElements.Last() is SectionProperties, "one-page final body child is sectPr");
+                    Assert(!string.IsNullOrWhiteSpace(body.Elements<Paragraph>().Last().InnerText), "one-page content paragraph precedes final body sectPr");
+                    AssertEqual(1, body.Elements<SectionProperties>().Count(), "one-page document has one body-level sectPr");
+                    AssertEqual(0, body.Elements<Paragraph>().Count(p => p.ParagraphProperties != null && p.ParagraphProperties.GetFirstChild<SectionProperties>() != null), "one-page document has no paragraph section breaks");
+                    var pageSize = body.Elements<SectionProperties>().Single().GetFirstChild<PageSize>();
+                    AssertEqual((UInt32Value)14000U, pageSize.Width, "one-page body sectPr preserves page width");
+                    AssertEqual((UInt32Value)18000U, pageSize.Height, "one-page body sectPr preserves page height");
+                }
+            }
+            finally
+            {
+                TryDelete(multiOutput);
+                TryDelete(onePageOutput);
             }
         }
 
@@ -1533,8 +1683,8 @@ namespace PdfToWordConverter.Tests
                 Assert(!vm.ConversionLog.Contains("DirectTextLength="), "direct selectable text is not extracted");
                 Assert(!vm.ConversionLog.Contains("FinalTextSource=DirectSelectableTextFallback"), "direct fallback source is not logged");
                 Assert(vm.ConversionLog.Contains("UseOcr=false"), "native coordinate path logs OCR disabled");
-                Assert(!File.Exists(output), "unsafe writer validation still blocks corrupted DOCX save");
-                Assert(vm.StatusMessage.Contains("Native PDF layout conversion failed"), "writer validation failure is reported as native layout failure");
+                AssertDocxValidNotEmpty(output, "unsafe native RTL remains saved by native writer");
+                Assert(ReadDocxText(output).Contains(badRtl), "unsafe native RTL text is preserved for upstream quality handling");
             }
             finally
             {
@@ -1566,7 +1716,7 @@ namespace PdfToWordConverter.Tests
                 Assert(vm.ConversionLog.Contains("FinalTextSource=NativePdfLayout"), "native final source is logged");
                 Assert(vm.ConversionLog.Contains("NativeLayoutMode=AbsoluteCoordinates"), "absolute coordinate writer mode is logged");
                 Assert(!vm.ConversionLog.Contains("DirectTextLength="), "direct selectable text is not extracted");
-                Assert(!File.Exists(output), "unsafe writer validation still blocks corrupted DOCX save");
+                AssertDocxValidNotEmpty(output, "unsafe native writer route still saves readable DOCX");
             }
             finally
             {
@@ -2198,7 +2348,7 @@ namespace PdfToWordConverter.Tests
 
                 vm.SaveWordAsync().GetAwaiter().GetResult();
 
-                Assert(!File.Exists(output), "unsafe native RTL writer validation does not save DOCX");
+                AssertDocxValidNotEmpty(output, "unsafe native RTL writer saves readable native DOCX");
                 AssertEqual(1, writer.SaveCount, "unsafe native RTL reaches DocxLayoutWriter");
                 Assert(!vm.LastConversionUsedOcr, "unsafe native RTL failure does not call OCR");
                 Assert(!vm.LastConversionUsedDirectSelectableTextFallback, "unsafe direct text is not marked as fallback");
@@ -2211,7 +2361,6 @@ namespace PdfToWordConverter.Tests
                 Assert(!vm.ConversionLog.Contains("DirectTextLength="), "direct selectable text is not extracted");
                 Assert(!vm.ConversionLog.Contains("DirectFallbackRejectedReason="), "direct selectable fallback is not evaluated");
                 Assert(!vm.ConversionLog.Contains("FinalTextSource=None"), "native coordinate route does not log no final text source");
-                Assert(vm.StatusMessage.Contains("Native PDF layout conversion failed"), "unsafe native RTL writer failure shows native layout error");
             }
             finally
             {
@@ -2312,6 +2461,175 @@ namespace PdfToWordConverter.Tests
             }
         }
 
+        private static void TestNativeGraphicsExtractionCapturesImagesAndVectorPaths()
+        {
+            string input = CreatePdfWithNativeGraphicsSamples();
+            try
+            {
+                var service = new NativePdfLayoutExtractionService();
+                var plan = new ResolvedConversionPlan
+                {
+                    UseNativeText = true,
+                    UseOcr = false,
+                    IsRightToLeft = false,
+                    RtlLanguage = RtlLanguage.English
+                };
+                var layout = service.ExtractAsync(input, plan, null, CancellationToken.None).GetAwaiter().GetResult();
+
+                Assert(layout.Pages.Count == 2, "native graphics extraction keeps both pages");
+                Assert(Math.Abs(layout.Pages[0].Width - 360) <= 0.1 && Math.Abs(layout.Pages[0].Height - 480) <= 0.1, "first graphics page size is preserved");
+                Assert(Math.Abs(layout.Pages[1].Width - 540) <= 0.1 && Math.Abs(layout.Pages[1].Height - 720) <= 0.1, "second graphics page size is preserved");
+                Assert(layout.Pages.All(p => p.Images.Count > 0), "images are extracted on each native page");
+                Assert(layout.Pages.All(p => p.VectorPaths.Count > 0), "vector paths are extracted on each native page");
+
+                var images = layout.Pages.SelectMany(p => p.Images).ToList();
+                Assert(images.All(i => i.SourceOrder > 0 && i.ImageNumber > 0), "native images preserve source order");
+                Assert(images.All(i => i.Width > 0 && i.Height > 0), "native image placement bounds are captured");
+                Assert(images.All(i => i.PixelWidth > 0 && i.PixelHeight > 0), "native image sample dimensions are captured");
+                Assert(images.All(i => (i.RawBytes != null && i.RawBytes.Length > 0) || (i.PngBytes != null && i.PngBytes.Length > 0)), "native image bytes are captured");
+
+                var paths = layout.Pages.SelectMany(p => p.VectorPaths).ToList();
+                Assert(paths.All(p => p.SourceOrder > 0 && p.PathNumber > 0), "native vector paths preserve source order");
+                Assert(paths.Any(p => p.Width > 0 && p.Height > 0), "native vector path bounds are captured");
+                Assert(paths.Any(p => p.SubPaths.Count > 0), "native vector subpaths are captured");
+                Assert(paths.SelectMany(p => p.SubPaths).Any(s => s.Points.Count >= 2), "native vector points are captured");
+                Assert(layout.Warnings.Any(w => w.Contains("NativeImages=") && w.Contains("NativeVectorPaths=")), "native graphics counts are logged");
+            }
+            finally
+            {
+                TryDelete(input);
+            }
+        }
+
+        private static void TestNativeRuledTableDetectionAssignsCellsAndKeepsFallback()
+        {
+            string rtlText = "\u0647\u0648\u0634 \u0645\u0635\u0646\u0648\u0639\u06CC";
+            var page = BuildNativeRuledTablePage(true, rtlText);
+            var result = new NativeTableDetectionService().DetectAndApply(page);
+
+            AssertEqual(1, result.DetectedTables, "closed native ruled grid is detected");
+            Assert(result.AssignedRuns > 0, "native ruled table assigns text runs to cells");
+            AssertEqual(1, page.NativeTables.Count, "page stores one native table");
+            var table = page.NativeTables[0];
+            Assert(table.Confidence >= 0.85, "native ruled table has high confidence");
+            AssertEqual(2, table.Rows.Count, "native ruled table has two rows");
+            Assert(table.Rows.All(r => r.Cells.Count == 2), "native ruled table has two physical columns");
+            Assert(table.Rows[0].Cells[0].Width < table.Rows[0].Cells[1].Width, "native ruled table preserves unequal column widths");
+            Assert(table.Rows[0].Cells[1].Text.Contains("AI OCR PDF"), "mixed English cell text is assigned");
+            Assert(table.Rows[1].Cells[0].Text.Contains(rtlText), "RTL cell text is assigned");
+            Assert(!string.IsNullOrWhiteSpace(table.Rows[0].Cells[0].FillColor), "header fill is detected");
+
+            string remainingText = string.Join("\n", page.Blocks.SelectMany(b => b.Lines).Select(l => l.Text));
+            Assert(remainingText.Contains("Paragraph before table"), "normal text before table remains");
+            Assert(remainingText.Contains("Paragraph after table"), "normal text after table remains");
+            Assert(!remainingText.Contains("AI OCR PDF"), "assigned table text is removed from normal flow");
+            Assert(!remainingText.Contains(rtlText), "assigned RTL table text is removed from normal flow");
+
+            var lowConfidence = BuildNativeRuledTablePage(false, rtlText);
+            var lowResult = new NativeTableDetectionService().DetectAndApply(lowConfidence);
+            AssertEqual(0, lowResult.DetectedTables, "low-confidence open grid is not accepted");
+            string fallbackText = string.Join("\n", lowConfidence.Blocks.SelectMany(b => b.Lines).Select(l => l.Text));
+            Assert(fallbackText.Contains("AI OCR PDF"), "low-confidence table-like region remains normal text");
+            Assert(fallbackText.Contains(rtlText), "low-confidence RTL table-like text remains normal text");
+        }
+
+        private static void TestNativeRuledTableDocxWritesFixedTablesInPageOrder()
+        {
+            string output = CreateTempDocxPath();
+            string rtlText = "\u0647\u0648\u0634 \u0645\u0635\u0646\u0648\u0639\u06CC";
+            try
+            {
+                var page = BuildNativeRuledTablePage(true, rtlText);
+                new NativeTableDetectionService().DetectAndApply(page);
+                var layout = new NativePdfLayoutResult
+                {
+                    SourceFilePath = "manual-native-ruled-table.pdf",
+                    Pages = new List<PageModel> { page },
+                    PlainText = "Paragraph before table\nAI OCR PDF\n" + rtlText + "\nParagraph after table",
+                    RawPlainText = "Paragraph before table\nAI OCR PDF\n" + rtlText + "\nParagraph after table"
+                };
+                var plan = new ResolvedConversionPlan
+                {
+                    UseNativeText = true,
+                    UseOcr = false,
+                    IsRightToLeft = false,
+                    RtlLanguage = RtlLanguage.English
+                };
+
+                new DocxLayoutWriter().SaveAsync(layout, output, plan, true, null, CancellationToken.None)
+                    .GetAwaiter()
+                    .GetResult();
+
+                AssertDocxValidNotEmpty(output, "native ruled table DOCX is valid");
+                Assert(layout.Warnings.Contains("NativeTablesWritten=1"), "native table writer logs written table count");
+                using (var doc = WordprocessingDocument.Open(output, false))
+                {
+                    var body = doc.MainDocumentPart.Document.Body;
+                    var content = body.ChildElements.Where(e => !(e is SectionProperties)).ToList();
+                    Assert(content.Count >= 3, "native table page has paragraphs around the table");
+                    Assert(content[0] is Paragraph && ((Paragraph)content[0]).InnerText.Contains("Paragraph before table"), "paragraph before table is first");
+                    Assert(content[1] is Table, "native ruled table is written between paragraphs");
+                    Assert(content[2] is Paragraph && ((Paragraph)content[2]).InnerText.Contains("Paragraph after table"), "paragraph after table follows table");
+
+                    var wordTable = body.Elements<Table>().Single();
+                    var properties = wordTable.GetFirstChild<TableProperties>();
+                    Assert(properties.GetFirstChild<TableLayout>().Type.Value == TableLayoutValues.Fixed, "native ruled table uses fixed layout");
+                    Assert(properties.GetFirstChild<TableBorders>() != null, "native ruled table preserves borders");
+                    var gridWidths = wordTable.GetFirstChild<TableGrid>().Elements<GridColumn>().Select(c => ParseOpenXmlInt(c.Width)).ToList();
+                    AssertEqual(2, gridWidths.Count, "native ruled table writes two grid columns");
+                    Assert(gridWidths[0] < gridWidths[1], "native ruled table preserves physical unequal column ratio");
+
+                    var rtlCell = wordTable.Descendants<TableCell>().First(c => c.InnerText.Contains(rtlText));
+                    Assert(rtlCell.Descendants<BiDi>().Any(), "RTL native table cell uses bidi paragraph direction from cell text");
+                    var englishCell = wordTable.Descendants<TableCell>().First(c => c.InnerText.Contains("AI OCR PDF"));
+                    Assert(!englishCell.Descendants<BiDi>().Any(), "English native table cell remains LTR");
+                    Assert(englishCell.InnerText.Contains("AI OCR PDF"), "mixed English table text order is preserved");
+                    Assert(wordTable.Descendants<Shading>().Any(), "detectable header fill is written as cell shading");
+
+                    string extracted = body.InnerText;
+                    AssertEqual(1, CountOccurrences(extracted, "AI OCR PDF"), "table text is not duplicated in DOCX output");
+                    AssertEqual(1, CountOccurrences(extracted, rtlText), "RTL table text is not duplicated in DOCX output");
+                }
+            }
+            finally
+            {
+                TryDelete(output);
+            }
+        }
+
+        private static void TestNativePdfLayoutUsesLetterPointSizeForRuns()
+        {
+            string input = CreatePdfWithFontSizeSamples();
+            try
+            {
+                var service = new NativePdfLayoutExtractionService();
+                var plan = new ResolvedConversionPlan
+                {
+                    UseNativeText = true,
+                    UseOcr = false,
+                    IsRightToLeft = false,
+                    RtlLanguage = RtlLanguage.English
+                };
+                var layout = service.ExtractAsync(input, plan, null, CancellationToken.None).GetAwaiter().GetResult();
+                var runs = layout.Pages
+                    .SelectMany(p => p.Blocks)
+                    .SelectMany(b => b.Lines)
+                    .SelectMany(l => l.Runs)
+                    .ToList();
+                var twelve = runs.FirstOrDefault(r => string.Equals(r.Text, "TwelvePoint", StringComparison.Ordinal));
+                var eighteen = runs.FirstOrDefault(r => string.Equals(r.Text, "EighteenPoint", StringComparison.Ordinal));
+
+                Assert(twelve != null, "12pt native run is extracted");
+                Assert(eighteen != null, "18pt native run is extracted");
+                Assert(Math.Abs(twelve.FontSize - 12) <= 0.75, "native run uses 12pt Letter.PointSize");
+                Assert(Math.Abs(eighteen.FontSize - 18) <= 0.75, "native run uses 18pt Letter.PointSize");
+            }
+            finally
+            {
+                TryDelete(input);
+            }
+        }
+
         private static void TestNativeLayoutDocxPreservesRtlAndEnglishTerms()
         {
             string output = CreateTempDocxPath();
@@ -2351,9 +2669,326 @@ namespace PdfToWordConverter.Tests
                     var margin = section.GetFirstChild<PageMargin>();
                     AssertEqual((UInt32Value)12240U, pageSize.Width, "native layout section width matches PDF page width");
                     AssertEqual((UInt32Value)15840U, pageSize.Height, "native layout section height matches PDF page height");
-                    AssertEqual(0, margin.Top.Value, "native layout top margin is zero");
-                    AssertEqual(0U, margin.Left.Value, "native layout left margin is zero");
-                    AssertEqual(0U, margin.Right.Value, "native layout right margin is zero");
+                    AssertEqual(1080, margin.Top.Value, "native layout top margin is 54pt");
+                    AssertEqual(1080, margin.Bottom.Value, "native layout bottom margin is 54pt");
+                    AssertEqual(857U, margin.Left.Value, "native layout left margin follows adaptive page margin");
+                    AssertEqual(857U, margin.Right.Value, "native layout right margin equals left margin");
+                }
+            }
+            finally
+            {
+                TryDelete(output);
+            }
+        }
+
+        private static void TestNativeAdaptiveFlowWritesParagraphsWithMarginsAndLists()
+        {
+            string output = CreateTempDocxPath();
+            try
+            {
+                var runningHeaderRun = BuildPositionedRun("PDF To Word Converter", 70, 760, 150, false);
+                runningHeaderRun.FontSize = 18;
+                var persianHeadingRun = BuildPositionedRun("\u06AF\u0632\u0627\u0631\u0634", 520, 700, 60, true);
+                persianHeadingRun.FontSize = 18;
+                var englishHeadingRun = BuildPositionedRun("Overview", 70, 560, 80, false);
+                englishHeadingRun.FontSize = 18;
+                var pageNumberRun = BuildPositionedRun("7", 345, 24, 10, false);
+                pageNumberRun.FontSize = 10;
+
+                var runningHeaderBlock = BuildFlowBlock(
+                    1,
+                    false,
+                    BuildFlowLine(1, false, runningHeaderRun));
+                var headingBlock = BuildFlowBlock(
+                    2,
+                    true,
+                    BuildFlowLine(1, true, persianHeadingRun));
+                var rtlBlock = BuildFlowBlock(
+                    3,
+                    true,
+                    BuildFlowLine(1, true, BuildPositionedRun("\u0645\u062A\u0646", 360, 652, 45, true), BuildPositionedRun("\u0627\u06CC\u0646", 430, 652, 35, true)),
+                    BuildFlowLine(2, true, BuildPositionedRun("\u0622\u0632\u0645\u0627\u06CC\u0634", 360, 628, 80, true), BuildPositionedRun("\u0628\u0631\u0627\u06CC", 450, 628, 50, true)),
+                    BuildFlowLine(3, true, BuildPositionedRun("\u062E\u0644\u0627\u0635\u0647", 490, 604, 46, true)));
+                var englishHeadingBlock = BuildFlowBlock(
+                    4,
+                    false,
+                    BuildFlowLine(1, false, englishHeadingRun));
+                var ltrBlock = BuildFlowBlock(
+                    5,
+                    false,
+                    BuildFlowLine(1, false, BuildPositionedRun("This", 70, 520, 35, false), BuildPositionedRun("paragraph", 150, 520, 80, false)),
+                    BuildFlowLine(2, false, BuildPositionedRun("uses", 110, 496, 35, false), BuildPositionedRun("flow", 170, 496, 35, false)));
+                var technicalBlock = BuildFlowBlock(
+                    6,
+                    false,
+                    BuildFlowLine(1, false, BuildPositionedRun("API:", 70, 456, 30, false), BuildPositionedRun("OCR", 112, 456, 28, false), BuildPositionedRun("+", 150, 456, 8, false), BuildPositionedRun("PDF/Word", 168, 456, 70, false), BuildPositionedRun("=", 248, 456, 8, false), BuildPositionedRun("DOCX", 266, 456, 42, false)),
+                    BuildFlowLine(2, false, BuildPositionedRun("Version", 70, 432, 54, false), BuildPositionedRun("2.0", 136, 432, 24, false), BuildPositionedRun("/", 170, 432, 8, false), BuildPositionedRun("SHA-256", 188, 432, 58, false)));
+                var mixedTermsBlock = BuildFlowBlock(
+                    7,
+                    true,
+                    BuildFlowLine(1, true,
+                        BuildPositionedRun("English", 230, 392, 46, false),
+                        BuildPositionedRun("terms", 286, 392, 36, false),
+                        BuildPositionedRun("English", 332, 392, 46, false),
+                        BuildPositionedRun("terms", 388, 392, 36, false),
+                        BuildPositionedRun("\u0627\u0635\u0637\u0644\u0627\u062D\u0627\u062A", 450, 392, 72, true),
+                        BuildPositionedRun("\u062A\u062E\u0646\u06CC\u06A9\u064A", 540, 392, 65, true)),
+                    BuildFlowLine(2, true,
+                        BuildPositionedRun("\u0634\u064A", 310, 368, 24, true),
+                        BuildPositionedRun("\u067E\u0627\u062A\u06D0", 350, 368, 44, true),
+                        BuildPositionedRun("LTR", 432, 368, 26, false),
+                        BuildPositionedRun("\u0628\u0627\u06CC\u062F", 520, 368, 44, true)));
+                var ltrListBlock = BuildFlowBlock(
+                    8,
+                    false,
+                    BuildFlowLine(1, false, BuildPositionedRun("1.", 95, 328, 16, false), BuildPositionedRun("First item wraps across available width", 130, 328, 245, false)),
+                    BuildFlowLine(2, false, BuildPositionedRun("*", 145, 304, 10, false), BuildPositionedRun("Second item", 190, 304, 90, false)),
+                    BuildFlowLine(3, false, BuildPositionedRun("1", 105, 280, 10, false), BuildPositionedRun("Third item", 130, 280, 75, false)));
+                var rtlListBlock = BuildFlowBlock(
+                    9,
+                    true,
+                    BuildFlowLine(1, true, BuildPositionedRun("\u0645\u0648\u0631\u062F \u0627\u0648\u0644 \u0628\u0627 \u0645\u062A\u0646 \u0637\u0648\u0644\u0627\u0646\u06CC", 260, 236, 150, true), BuildPositionedRun("\u2022", 430, 236, 10, true)),
+                    BuildFlowLine(2, true, BuildPositionedRun("\u0645\u0648\u0631\u062F \u062F\u0648\u0645", 330, 212, 80, true), BuildPositionedRun("\u2022", 430, 212, 10, true)),
+                    BuildFlowLine(3, true, BuildPositionedRun("\u0645\u0648\u0631\u062F \u0633\u0648\u0645", 350, 188, 60, true), BuildPositionedRun("\u2022", 430, 188, 10, true)),
+                    BuildFlowLine(4, true, BuildPositionedRun("\u0645\u0648\u0631\u062F \u0686\u0647\u0627\u0631\u0645", 315, 164, 95, true), BuildPositionedRun("\u2022", 430, 164, 10, true)));
+                var pageNumberBlock = BuildFlowBlock(
+                    10,
+                    false,
+                    BuildFlowLine(1, false, pageNumberRun));
+                var layout = new NativePdfLayoutResult
+                {
+                    SourceFilePath = "manual-adaptive-flow-test.pdf",
+                    RawPlainText = "PDF To Word Converter\n\u06AF\u0632\u0627\u0631\u0634\n\u0627\u06CC\u0646 \u0645\u062A\u0646 \u0628\u0631\u0627\u06CC \u0622\u0632\u0645\u0627\u06CC\u0634 \u062E\u0644\u0627\u0635\u0647\nOverview\nThis paragraph uses flow\nAPI: OCR + PDF/Word = DOCX\nVersion 2.0 / SHA-256\n\u062A\u062E\u0646\u06CC\u06A9\u064A \u0627\u0635\u0637\u0644\u0627\u062D\u0627\u062A English terms English terms \u0628\u0627\u06CC\u062F LTR \u067E\u0627\u062A\u06D0 \u0634\u064A\n1. First item wraps across available width\n* Second item\n1 Third item\n\u2022 \u0645\u0648\u0631\u062F \u0627\u0648\u0644 \u0628\u0627 \u0645\u062A\u0646 \u0637\u0648\u0644\u0627\u0646\u06CC\n\u2022 \u0645\u0648\u0631\u062F \u062F\u0648\u0645\n\u2022 \u0645\u0648\u0631\u062F \u0633\u0648\u0645\n\u2022 \u0645\u0648\u0631\u062F \u0686\u0647\u0627\u0631\u0645\n7",
+                    PlainText = "PDF To Word Converter\n\u06AF\u0632\u0627\u0631\u0634\n\u0627\u06CC\u0646 \u0645\u062A\u0646 \u0628\u0631\u0627\u06CC \u0622\u0632\u0645\u0627\u06CC\u0634 \u062E\u0644\u0627\u0635\u0647\nOverview\nThis paragraph uses flow\nAPI: OCR + PDF/Word = DOCX\nVersion 2.0 / SHA-256\n\u062A\u062E\u0646\u06CC\u06A9\u064A \u0627\u0635\u0637\u0644\u0627\u062D\u0627\u062A English terms English terms \u0628\u0627\u06CC\u062F LTR \u067E\u0627\u062A\u06D0 \u0634\u064A\n1. First item wraps across available width\n* Second item\n1 Third item\n\u2022 \u0645\u0648\u0631\u062F \u0627\u0648\u0644 \u0628\u0627 \u0645\u062A\u0646 \u0637\u0648\u0644\u0627\u0646\u06CC\n\u2022 \u0645\u0648\u0631\u062F \u062F\u0648\u0645\n\u2022 \u0645\u0648\u0631\u062F \u0633\u0648\u0645\n\u2022 \u0645\u0648\u0631\u062F \u0686\u0647\u0627\u0631\u0645\n7",
+                    Pages = new List<PageModel>
+                    {
+                        new PageModel
+                        {
+                            PageNumber = 1,
+                            Width = 700,
+                            Height = 800,
+                            Blocks = new List<TextBlockModel> { runningHeaderBlock, headingBlock, rtlBlock, englishHeadingBlock, ltrBlock, technicalBlock, mixedTermsBlock, ltrListBlock, rtlListBlock, pageNumberBlock }
+                        }
+                    }
+                };
+                var plan = new ResolvedConversionPlan
+                {
+                    UseNativeText = true,
+                    UseOcr = false,
+                    IsRightToLeft = true,
+                    RtlLanguage = RtlLanguage.PersianDari
+                };
+
+                new DocxLayoutWriter().SaveAsync(layout, output, plan, true, null, CancellationToken.None)
+                    .GetAwaiter()
+                    .GetResult();
+
+                AssertDocxValidNotEmpty(output, "adaptive native flow DOCX is valid");
+                using (var doc = WordprocessingDocument.Open(output, false))
+                {
+                    var body = doc.MainDocumentPart.Document.Body;
+                    AssertEqual(0, body.Descendants<DocumentFormat.OpenXml.Drawing.Wordprocessing.Anchor>().Count(), "adaptive flow body paragraphs do not use anchors");
+
+                    var section = body.Descendants<SectionProperties>().Last();
+                    var margin = section.GetFirstChild<PageMargin>();
+                    AssertEqual(1080, margin.Top.Value, "adaptive flow top margin is 54pt");
+                    AssertEqual(1080, margin.Bottom.Value, "adaptive flow bottom margin is 54pt");
+                    AssertEqual(480U, margin.Footer.Value, "detected page number footer uses 24pt footer distance");
+                    Assert(margin.Left.Value > 0U, "adaptive flow left margin is nonzero");
+                    AssertEqual(margin.Left.Value, margin.Right.Value, "adaptive flow left and right margins are equal");
+                    AssertEqual(980U, margin.Left.Value, "adaptive flow margin is max(42pt, 7% page width)");
+                    var pageSize = section.GetFirstChild<PageSize>();
+                    int contentWidth = (int)pageSize.Width.Value - (int)margin.Left.Value - (int)margin.Right.Value;
+                    var pageNumberType = section.GetFirstChild<PageNumberType>();
+                    Assert(pageNumberType != null && pageNumberType.Start != null && pageNumberType.Start.Value == 7, "detected first page number starts Word PAGE field at 7");
+
+                    var directParagraphs = body.Elements<Paragraph>().ToList();
+                    var allParagraphs = body.Descendants<Paragraph>().ToList();
+                    var paragraphs = directParagraphs.Where(p => !string.IsNullOrWhiteSpace(p.InnerText)).ToList();
+                    AssertNoNegativeParagraphIndents(allParagraphs);
+                    AssertParagraphBoundsInsideMargins(allParagraphs, contentWidth);
+                    Assert(paragraphs.All(p => p.ParagraphProperties == null || p.ParagraphProperties.GetFirstChild<SectionProperties>() == null), "section properties are never attached to content paragraphs");
+                    Assert(body.ChildElements.Last() is SectionProperties, "single-page flow document ends with body-level sectPr");
+                    AssertEqual(1, body.Elements<SectionProperties>().Count(), "single-page flow document has one body-level sectPr");
+                    AssertEqual(0, directParagraphs.Count(p => p.ParagraphProperties != null && p.ParagraphProperties.GetFirstChild<SectionProperties>() != null), "single-page flow document has no paragraph section break");
+                    Assert(!string.IsNullOrWhiteSpace(directParagraphs.Last().InnerText), "last paragraph before body-level sectPr contains content");
+                    AssertSequence(
+                        new[]
+                        {
+                            "PDF To Word Converter",
+                            "\u06AF\u0632\u0627\u0631\u0634",
+                            "\u0627\u06CC\u0646 \u0645\u062A\u0646 \u0628\u0631\u0627\u06CC \u0622\u0632\u0645\u0627\u06CC\u0634",
+                            "\u062E\u0644\u0627\u0635\u0647",
+                            "Overview",
+                            "This paragraph uses flow",
+                            "API: OCR + PDF/Word = DOCX Version 2.0/SHA-256",
+                            "\u062A\u062E\u0646\u06CC\u06A9\u064A \u0627\u0635\u0637\u0644\u0627\u062D\u0627\u062A English terms English terms \u0628\u0627\u06CC\u062F LTR \u067E\u0627\u062A\u06D0 \u0634\u064A"
+                        },
+                        paragraphs.Select(p => p.InnerText),
+                        "adaptive flow preserves page paragraph order and mixed English text");
+
+                    var runningHeaderProperties = paragraphs[0].ParagraphProperties;
+                    AssertEqual(JustificationValues.Start, runningHeaderProperties.GetFirstChild<Justification>().Val.Value, "running header near page top uses start alignment");
+                    Assert(runningHeaderProperties.GetFirstChild<KeepNext>() == null, "running header near page top does not get heading KeepNext");
+                    Assert(runningHeaderProperties.GetFirstChild<SpacingBetweenLines>().Before.Value == "0", "running header near page top keeps normal spacing");
+
+                    var headingProperties = paragraphs[1].ParagraphProperties;
+                    Assert(headingProperties.GetFirstChild<BiDi>() != null, "RTL heading uses BiDi");
+                    AssertEqual(JustificationValues.Start, headingProperties.GetFirstChild<Justification>().Val.Value, "RTL heading uses start alignment");
+                    AssertFlowFrameIndent(headingProperties.GetFirstChild<Indentation>(), "RTL heading");
+                    AssertEqual("160", headingProperties.GetFirstChild<SpacingBetweenLines>().Before.Value, "source-size heading has 160 twip before spacing");
+                    AssertEqual("120", headingProperties.GetFirstChild<SpacingBetweenLines>().After.Value, "source-size heading has normal after spacing");
+                    Assert(headingProperties.GetFirstChild<KeepNext>() != null, "source-size heading uses KeepNext");
+                    Assert(headingProperties.GetFirstChild<KeepLines>() != null, "source-size heading uses KeepLines");
+                    AssertEqual("36", paragraphs[1].Descendants<FontSize>().First().Val.Value, "18pt Persian heading remains 18pt");
+
+                    var rtlProperties = paragraphs[2].ParagraphProperties;
+                    Assert(rtlProperties.GetFirstChild<BiDi>() != null, "RTL flow body uses BiDi");
+                    AssertEqual(JustificationValues.Both, rtlProperties.GetFirstChild<Justification>().Val.Value, "RTL prose main source lines remain justified");
+                    AssertFlowFrameIndent(rtlProperties.GetFirstChild<Indentation>(), "RTL flow body");
+                    AssertEqual("24", paragraphs[2].Descendants<FontSize>().First().Val.Value, "12pt RTL body remains 12pt");
+
+                    var rtlContinuationProperties = paragraphs[3].ParagraphProperties;
+                    Assert(rtlContinuationProperties.GetFirstChild<BiDi>() != null, "short final RTL source line keeps BiDi");
+                    AssertEqual(JustificationValues.Start, rtlContinuationProperties.GetFirstChild<Justification>().Val.Value, "short final RTL source line uses start alignment");
+                    AssertEqual("0", rtlContinuationProperties.GetFirstChild<SpacingBetweenLines>().Before.Value, "continuation paragraph has zero before spacing");
+                    AssertFlowFrameIndent(rtlContinuationProperties.GetFirstChild<Indentation>(), "short final RTL continuation");
+
+                    var englishHeadingProperties = paragraphs[4].ParagraphProperties;
+                    Assert(englishHeadingProperties.GetFirstChild<BiDi>() == null, "English heading stays LTR");
+                    AssertEqual(JustificationValues.Start, englishHeadingProperties.GetFirstChild<Justification>().Val.Value, "English heading uses start alignment");
+                    AssertFlowFrameIndent(englishHeadingProperties.GetFirstChild<Indentation>(), "English heading");
+                    Assert(englishHeadingProperties.GetFirstChild<KeepNext>() != null, "English source-size heading uses KeepNext");
+                    AssertEqual("36", paragraphs[4].Descendants<FontSize>().First().Val.Value, "18pt English heading remains 18pt");
+
+                    var ltrProperties = paragraphs[5].ParagraphProperties;
+                    Assert(ltrProperties.GetFirstChild<BiDi>() == null, "LTR flow body stays LTR");
+                    AssertEqual(JustificationValues.Both, ltrProperties.GetFirstChild<Justification>().Val.Value, "LTR flow body uses justified alignment");
+                    AssertFlowFrameIndent(ltrProperties.GetFirstChild<Indentation>(), "LTR flow body");
+                    AssertEqual("24", paragraphs[5].Descendants<FontSize>().First().Val.Value, "12pt LTR body remains 12pt");
+
+                    var technicalProperties = paragraphs[6].ParagraphProperties;
+                    Assert(technicalProperties.GetFirstChild<BiDi>() == null, "technical English paragraph stays LTR");
+                    AssertEqual(JustificationValues.Start, technicalProperties.GetFirstChild<Justification>().Val.Value, "technical English paragraph uses start alignment");
+                    AssertFlowFrameIndent(technicalProperties.GetFirstChild<Indentation>(), "technical English paragraph");
+
+                    var mixedProperties = paragraphs[7].ParagraphProperties;
+                    Assert(mixedProperties.GetFirstChild<BiDi>() != null, "mixed Pashto/English paragraph uses BiDi");
+                    AssertEqual(JustificationValues.Start, mixedProperties.GetFirstChild<Justification>().Val.Value, "mixed RTL/LTR terms use start alignment instead of stretched justification");
+                    AssertFlowFrameIndent(mixedProperties.GetFirstChild<Indentation>(), "mixed paragraph");
+                    Assert(paragraphs[7].InnerText.Contains("English terms English terms"), "mixed English terms remain in LTR order");
+                    Assert(paragraphs[7].InnerText.Contains("LTR"), "LTR acronym remains readable inside mixed paragraph");
+
+                    var listTables = body.Elements<Table>().ToList();
+                    AssertEqual(7, listTables.Count, "seven flow list rows are written as fixed tables");
+                    foreach (var table in listTables)
+                        AssertFlowListTable(table, contentWidth);
+                    AssertFlowListCellOrder(listTables[0], "1.\u00A0", "First item wraps across available width", false);
+                    AssertFlowListCellOrder(listTables[2], "1\u00A0", "Third item", false);
+                    AssertFlowListCellOrder(listTables[3], "\u2022\u00A0", "\u0645\u0648\u0631\u062F \u0627\u0648\u0644 \u0628\u0627 \u0645\u062A\u0646 \u0637\u0648\u0644\u0627\u0646\u06CC", true);
+                    AssertFlowListCellOrder(listTables[6], "\u2022\u00A0", "\u0645\u0648\u0631\u062F \u0686\u0647\u0627\u0631\u0645", true);
+
+                    var footerPart = doc.MainDocumentPart.FooterParts.Single();
+                    var footerParagraph = footerPart.Footer.Elements<Paragraph>().Single();
+                    AssertEqual(JustificationValues.Center, footerParagraph.ParagraphProperties.GetFirstChild<Justification>().Val.Value, "detected page number writes centered footer");
+                    Assert(footerPart.Footer.Descendants<SimpleField>().Any(f => (f.Instruction == null ? "" : f.Instruction.Value).Contains("PAGE")), "footer uses a PAGE field");
+                    AssertEqual("20", footerPart.Footer.Descendants<FontSize>().First().Val.Value, "footer page number uses 10pt text");
+                    AssertEqual("7", footerPart.Footer.InnerText, "detected page number appears only in footer cache text");
+                }
+            }
+            finally
+            {
+                TryDelete(output);
+            }
+        }
+
+        private static void TestNativeFlowListsPreserveTextRunSpaces()
+        {
+            string output = CreateTempDocxPath();
+            string intro = "\u0645\u0642\u062F\u0645\u0647";
+            string importance = "\u0627\u0647\u0645\u06CC\u062A \u0647\u0648\u0634 \u0645\u0635\u0646\u0648\u0639\u06CC \u062F\u0631 \u0622\u0645\u0648\u0632\u0634";
+            string access = "\u062F\u0633\u062A\u0631\u0633\u06CC \u0633\u0631\u06CC\u0639\u062A\u0631 \u0628\u0647 \u0645\u0646\u0627\u0628\u0639 \u0622\u0645\u0648\u0632\u0634\u06CC \u0648 \u0627\u0633\u0646\u0627\u062F \u0642\u0627\u0628\u0644 \u0648\u06CC\u0631\u0627\u06CC\u0634.";
+            string mixed = "Mixed AI and OCR text";
+            try
+            {
+                var listBlock = BuildFlowBlock(
+                    1,
+                    true,
+                    BuildFlowLine(1, true,
+                        BuildPositionedRun("1", 560, 680, 10, true),
+                        BuildPositionedRun(intro, 490, 680, 58, true)),
+                    BuildFlowLine(2, true,
+                        BuildPositionedRun("2", 560, 656, 10, true),
+                        BuildPositionedRun("\u0627\u0647\u0645\u06CC\u062A", 500, 656, 45, true),
+                        BuildPositionedRun("\u0647\u0648\u0634", 450, 656, 35, true),
+                        BuildPositionedRun("\u0645\u0635\u0646\u0648\u0639\u06CC", 370, 656, 65, true),
+                        BuildPositionedRun("\u062F\u0631", 340, 656, 22, true),
+                        BuildPositionedRun("\u0622\u0645\u0648\u0632\u0634", 280, 656, 52, true)),
+                    BuildFlowLine(3, true,
+                        BuildPositionedRun("\u2022", 560, 632, 10, true),
+                        BuildPositionedRun("\u062F\u0633\u062A\u0631\u0633\u06CC", 500, 632, 58, true),
+                        BuildPositionedRun("\u0633\u0631\u06CC\u0639\u062A\u0631", 430, 632, 58, true),
+                        BuildPositionedRun("\u0628\u0647", 400, 632, 20, true),
+                        BuildPositionedRun("\u0645\u0646\u0627\u0628\u0639", 350, 632, 42, true),
+                        BuildPositionedRun("\u0622\u0645\u0648\u0632\u0634\u06CC", 290, 632, 52, true),
+                        BuildPositionedRun("\u0648", 270, 632, 12, true),
+                        BuildPositionedRun("\u0627\u0633\u0646\u0627\u062F", 225, 632, 38, true),
+                        BuildPositionedRun("\u0642\u0627\u0628\u0644", 180, 632, 36, true),
+                        BuildPositionedRun("\u0648\u06CC\u0631\u0627\u06CC\u0634.", 120, 632, 52, true)),
+                    BuildFlowLine(4, false,
+                        BuildPositionedRun("\u2022", 80, 608, 10, false),
+                        BuildPositionedRun("Mixed", 120, 608, 42, false),
+                        BuildPositionedRun("AI", 178, 608, 18, false),
+                        BuildPositionedRun("and", 214, 608, 28, false),
+                        BuildPositionedRun("OCR", 260, 608, 32, false),
+                        BuildPositionedRun("text", 310, 608, 34, false)));
+                var layout = new NativePdfLayoutResult
+                {
+                    SourceFilePath = "manual-flow-list-spacing-test.pdf",
+                    RawPlainText = "1 " + intro + "\n2 " + importance + "\n\u2022 " + access + "\n\u2022 " + mixed,
+                    PlainText = "1 " + intro + "\n2 " + importance + "\n\u2022 " + access + "\n\u2022 " + mixed,
+                    Pages = new List<PageModel>
+                    {
+                        new PageModel
+                        {
+                            PageNumber = 1,
+                            Width = 700,
+                            Height = 800,
+                            Blocks = new List<TextBlockModel> { listBlock }
+                        }
+                    }
+                };
+                var plan = new ResolvedConversionPlan
+                {
+                    UseNativeText = true,
+                    UseOcr = false,
+                    IsRightToLeft = true,
+                    RtlLanguage = RtlLanguage.PersianDari
+                };
+
+                new DocxLayoutWriter().SaveAsync(layout, output, plan, true, null, CancellationToken.None)
+                    .GetAwaiter()
+                    .GetResult();
+
+                AssertDocxValidNotEmpty(output, "native flow list spacing DOCX is valid");
+                string extracted = ReadDocxText(output);
+                Assert(extracted.Contains(intro), "numbered RTL list keeps single-word text");
+                Assert(extracted.Contains(importance), "numbered RTL list preserves every Persian word boundary");
+                Assert(extracted.Contains(access), "RTL bullet list preserves every Persian word boundary");
+                Assert(extracted.Contains(mixed), "LTR mixed bullet list preserves English word boundaries");
+                Assert(!extracted.Contains("\u0627\u0647\u0645\u06CC\u062A\u0647\u0648\u0634"), "importance and hoosh are not collapsed");
+                Assert(!extracted.Contains("\u0647\u0648\u0634\u0645\u0635\u0646\u0648\u0639\u06CC"), "hoosh and artificial are not collapsed");
+                Assert(!extracted.Contains("MixedAI"), "mixed English words are not collapsed");
+                Assert(!extracted.Contains("AIand"), "AI and conjunction are not collapsed");
+
+                using (var doc = WordprocessingDocument.Open(output, false))
+                {
+                    var tables = doc.MainDocumentPart.Document.Body.Elements<Table>().ToList();
+                    AssertEqual(4, tables.Count, "four flow list rows are written as tables");
+                    AssertFlowListCellOrder(tables[0], "1\u00A0", intro, true);
+                    AssertFlowListCellOrder(tables[1], "2\u00A0", importance, true);
+                    AssertFlowListCellOrder(tables[2], "\u2022\u00A0", access, true);
+                    AssertFlowListCellOrder(tables[3], "\u2022\u00A0", mixed, false);
                 }
             }
             finally
@@ -3324,6 +3959,74 @@ namespace PdfToWordConverter.Tests
             };
         }
 
+        private static NativePdfLayoutResult BuildPagedNativeLayout(IEnumerable<Tuple<double, double>> pageSizes)
+        {
+            var pages = new List<PageModel>();
+            int pageNumber = 1;
+            foreach (var size in pageSizes ?? Enumerable.Empty<Tuple<double, double>>())
+            {
+                double width = size == null || size.Item1 <= 0 ? 612 : size.Item1;
+                double height = size == null || size.Item2 <= 0 ? 792 : size.Item2;
+                string text = "Native page " + pageNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                pages.Add(new PageModel
+                {
+                    PageNumber = pageNumber,
+                    Width = width,
+                    Height = height,
+                    Blocks = new List<TextBlockModel>
+                    {
+                        new TextBlockModel
+                        {
+                            BlockNumber = 1,
+                            X = 72,
+                            Y = Math.Max(72, height - 120),
+                            Width = Math.Max(100, width - 144),
+                            Height = 24,
+                            IsRightToLeft = false,
+                            RtlLanguage = RtlLanguage.English,
+                            Lines = new List<TextLineModel>
+                            {
+                                new TextLineModel
+                                {
+                                    LineNumber = 1,
+                                    X = 72,
+                                    Y = Math.Max(72, height - 120),
+                                    Width = Math.Max(100, width - 144),
+                                    Height = 24,
+                                    IsRightToLeft = false,
+                                    Runs = new List<TextRunModel>
+                                    {
+                                        new TextRunModel
+                                        {
+                                            RawText = text,
+                                            Text = text,
+                                            X = 72,
+                                            Y = Math.Max(72, height - 120),
+                                            Width = Math.Max(100, width - 144),
+                                            Height = 24,
+                                            FontName = "Calibri",
+                                            FontSize = 12,
+                                            IsRightToLeft = false
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+                pageNumber++;
+            }
+
+            string plainText = string.Join("\n", pages.SelectMany(p => p.Blocks).SelectMany(b => b.Lines).Select(l => l.Text));
+            return new NativePdfLayoutResult
+            {
+                SourceFilePath = "manual-paged-native-test.pdf",
+                RawPlainText = plainText,
+                PlainText = plainText,
+                Pages = pages
+            };
+        }
+
         private static TextRunModel BuildPositionedRun(string text, double x, double y, double width, bool rtl)
         {
             return new TextRunModel
@@ -3432,6 +4135,150 @@ namespace PdfToWordConverter.Tests
             };
         }
 
+        private static TextLineModel BuildFlowLine(int lineNumber, bool rtl, params TextRunModel[] runs)
+        {
+            var lineRuns = runs == null ? new List<TextRunModel>() : runs.Where(r => r != null).ToList();
+            double minX = lineRuns.Count == 0 ? 0 : lineRuns.Min(r => r.X);
+            double minY = lineRuns.Count == 0 ? 0 : lineRuns.Min(r => r.Y);
+            double maxX = lineRuns.Count == 0 ? 1 : lineRuns.Max(r => r.X + r.Width);
+            double maxY = lineRuns.Count == 0 ? 1 : lineRuns.Max(r => r.Y + r.Height);
+            return new TextLineModel
+            {
+                LineNumber = lineNumber,
+                X = minX,
+                Y = minY,
+                Width = Math.Max(1, maxX - minX),
+                Height = Math.Max(1, maxY - minY),
+                IsRightToLeft = rtl,
+                Runs = lineRuns
+            };
+        }
+
+        private static TextBlockModel BuildFlowBlock(int blockNumber, bool rtl, params TextLineModel[] lines)
+        {
+            var blockLines = lines == null ? new List<TextLineModel>() : lines.Where(l => l != null).ToList();
+            double minX = blockLines.Count == 0 ? 0 : blockLines.Min(l => l.X);
+            double minY = blockLines.Count == 0 ? 0 : blockLines.Min(l => l.Y);
+            double maxX = blockLines.Count == 0 ? 1 : blockLines.Max(l => l.X + l.Width);
+            double maxY = blockLines.Count == 0 ? 1 : blockLines.Max(l => l.Y + l.Height);
+            return new TextBlockModel
+            {
+                BlockNumber = blockNumber,
+                X = minX,
+                Y = minY,
+                Width = Math.Max(1, maxX - minX),
+                Height = Math.Max(1, maxY - minY),
+                IsRightToLeft = rtl,
+                RtlLanguage = rtl ? RtlLanguage.PersianDari : RtlLanguage.English,
+                Lines = blockLines
+            };
+        }
+
+        private static PageModel BuildNativeRuledTablePage(bool closedGrid, string rtlText)
+        {
+            var page = new PageModel
+            {
+                PageNumber = 1,
+                Width = 600,
+                Height = 800
+            };
+
+            page.Blocks = new List<TextBlockModel>
+            {
+                BuildFlowBlock(
+                    1,
+                    false,
+                    BuildFlowLine(1, false, BuildPositionedRun("Paragraph before table", 72, 660, 170, false)),
+                    BuildFlowLine(2, false, BuildPositionedRun("continues above the grid", 72, 636, 180, false))),
+                BuildFlowBlock(
+                    2,
+                    false,
+                    BuildFlowLine(1, false,
+                        BuildPositionedRun("Name", 100, 574, 44, false),
+                        BuildPositionedRun("AI OCR PDF", 245, 574, 110, false)),
+                    BuildFlowLine(2, false,
+                        BuildPositionedRun(rtlText, 98, 534, 90, true),
+                        BuildPositionedRun("Value 123", 245, 534, 90, false))),
+                BuildFlowBlock(
+                    3,
+                    false,
+                    BuildFlowLine(1, false, BuildPositionedRun("Paragraph after table", 72, 470, 155, false)),
+                    BuildFlowLine(2, false, BuildPositionedRun("continues below the grid", 72, 446, 175, false)))
+            };
+
+            var paths = new List<VectorPathModel>();
+            int order = 1;
+            paths.Add(new VectorPathModel
+            {
+                PathNumber = order,
+                SourceOrder = order++,
+                X = 80,
+                Y = 560,
+                Width = 340,
+                Height = 40,
+                IsFilled = true,
+                FillColor = "#D9EAF7"
+            });
+
+            if (closedGrid)
+            {
+                AddFragmentedHorizontalRule(paths, ref order, 80, 200, 420, 600);
+                AddFragmentedHorizontalRule(paths, ref order, 80, 200, 420, 560);
+                AddFragmentedHorizontalRule(paths, ref order, 80, 200, 420, 520);
+                paths.Add(BuildNativeVectorLine(order++, 80, 520, 80, 600));
+                paths.Add(BuildNativeVectorLine(order++, 200, 520, 200, 600));
+                paths.Add(BuildNativeVectorLine(order++, 420, 520, 420, 600));
+            }
+            else
+            {
+                paths.Add(BuildNativeVectorLine(order++, 80, 600, 420, 600));
+                paths.Add(BuildNativeVectorLine(order++, 80, 520, 420, 520));
+                paths.Add(BuildNativeVectorLine(order++, 80, 520, 80, 600));
+                paths.Add(BuildNativeVectorLine(order++, 420, 520, 420, 600));
+            }
+
+            page.VectorPaths = paths;
+            return page;
+        }
+
+        private static void AddFragmentedHorizontalRule(IList<VectorPathModel> paths, ref int order, double left, double split, double right, double y)
+        {
+            paths.Add(BuildNativeVectorLine(order++, left, y, split + 1.0, y));
+            paths.Add(BuildNativeVectorLine(order++, split - 1.0, y + 0.6, right, y + 0.6));
+        }
+
+        private static VectorPathModel BuildNativeVectorLine(int sourceOrder, double x1, double y1, double x2, double y2)
+        {
+            return new VectorPathModel
+            {
+                PathNumber = sourceOrder,
+                SourceOrder = sourceOrder,
+                X = Math.Min(x1, x2),
+                Y = Math.Min(y1, y2),
+                Width = Math.Abs(x2 - x1),
+                Height = Math.Abs(y2 - y1),
+                IsStroked = true,
+                StrokeColor = "#808080",
+                LineWidth = 1,
+                SubPaths = new List<VectorSubPathModel>
+                {
+                    new VectorSubPathModel
+                    {
+                        SubPathNumber = 1,
+                        X = Math.Min(x1, x2),
+                        Y = Math.Min(y1, y2),
+                        Width = Math.Abs(x2 - x1),
+                        Height = Math.Abs(y2 - y1),
+                        Points = new List<VectorPointModel>
+                        {
+                            new VectorPointModel { X = x1, Y = y1 },
+                            new VectorPointModel { X = x2, Y = y2 }
+                        }
+                    }
+                }
+            };
+        }
+
         private static long ReadDrawingAnchorX(Drawing drawing)
         {
             var anchor = drawing.Descendants<DocumentFormat.OpenXml.Drawing.Wordprocessing.Anchor>().First();
@@ -3484,6 +4331,24 @@ namespace PdfToWordConverter.Tests
             return path;
         }
 
+        private static string CreatePdfWithFontSizeSamples()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "PdfToWordConverter.Tests");
+            Directory.CreateDirectory(dir);
+            string path = Path.Combine(dir, "font-size-test-" + Guid.NewGuid().ToString("N") + ".pdf");
+            var document = new PdfDocument();
+            var page = document.AddPage();
+            using (var gfx = XGraphics.FromPdfPage(page))
+            {
+                gfx.DrawString("TwelvePoint", new XFont("Arial", 12), XBrushes.Black, new XRect(72, 96, page.Width - 144, 40), XStringFormats.TopLeft);
+                gfx.DrawString("EighteenPoint", new XFont("Arial", 18), XBrushes.Black, new XRect(72, 150, page.Width - 144, 50), XStringFormats.TopLeft);
+            }
+
+            document.Save(path);
+            document.Close();
+            return path;
+        }
+
         private static string CreatePdfWithTextAndImage(string text)
         {
             string dir = Path.Combine(Path.GetTempPath(), "PdfToWordConverter.Tests");
@@ -3518,6 +4383,54 @@ namespace PdfToWordConverter.Tests
             finally
             {
                 TryDelete(imagePath);
+            }
+        }
+
+        private static string CreatePdfWithNativeGraphicsSamples()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "PdfToWordConverter.Tests");
+            Directory.CreateDirectory(dir);
+            string path = Path.Combine(dir, "native-graphics-test-" + Guid.NewGuid().ToString("N") + ".pdf");
+            string imagePath = Path.Combine(dir, "native-graphics-image-" + Guid.NewGuid().ToString("N") + ".png");
+            try
+            {
+                using (var bitmap = new System.Drawing.Bitmap(24, 18))
+                {
+                    using (var graphics = System.Drawing.Graphics.FromImage(bitmap))
+                    {
+                        graphics.Clear(System.Drawing.Color.White);
+                        graphics.FillRectangle(System.Drawing.Brushes.MediumSeaGreen, 2, 2, 20, 14);
+                        graphics.DrawLine(System.Drawing.Pens.Navy, 0, 0, 23, 17);
+                    }
+                    bitmap.Save(imagePath, System.Drawing.Imaging.ImageFormat.Png);
+                }
+
+                var document = new PdfDocument();
+                AddNativeGraphicsPage(document, imagePath, 360, 480, "Native graphics page one.");
+                AddNativeGraphicsPage(document, imagePath, 540, 720, "Native graphics page two.");
+                document.Save(path);
+                document.Close();
+                return path;
+            }
+            finally
+            {
+                TryDelete(imagePath);
+            }
+        }
+
+        private static void AddNativeGraphicsPage(PdfDocument document, string imagePath, double width, double height, string text)
+        {
+            var page = document.AddPage();
+            page.Width = width;
+            page.Height = height;
+            using (var gfx = XGraphics.FromPdfPage(page))
+            {
+                var font = new XFont("Arial", 12);
+                gfx.DrawString(text, font, XBrushes.Black, new XRect(30, 24, width - 60, 40), XStringFormats.TopLeft);
+                gfx.DrawRectangle(new XPen(XColors.SteelBlue, 2), XBrushes.LightGray, 40, 84, width * 0.25, height * 0.12);
+                gfx.DrawLine(new XPen(XColors.DarkGreen, 1.5), 36, height * 0.55, width - 36, height * 0.55 + 24);
+                using (var image = XImage.FromFile(imagePath))
+                    gfx.DrawImage(image, width - 120, 120, 64, 48);
             }
         }
 
@@ -3728,6 +4641,162 @@ namespace PdfToWordConverter.Tests
         private static void Assert(bool condition, string message)
         {
             if (!condition) throw new InvalidOperationException(message);
+        }
+
+        private static int CountOccurrences(string text, string value)
+        {
+            if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(value))
+                return 0;
+
+            int count = 0;
+            int index = 0;
+            while (true)
+            {
+                index = text.IndexOf(value, index, StringComparison.Ordinal);
+                if (index < 0)
+                    return count;
+                count++;
+                index += value.Length;
+            }
+        }
+
+        private static void AssertNoNegativeParagraphIndents(IEnumerable<Paragraph> paragraphs)
+        {
+            foreach (var paragraph in paragraphs ?? Enumerable.Empty<Paragraph>())
+            {
+                var indent = paragraph.ParagraphProperties == null
+                    ? null
+                    : paragraph.ParagraphProperties.GetFirstChild<Indentation>();
+                if (indent == null)
+                    continue;
+
+                Assert(IndentValue(indent.Left) >= 0, "paragraph left indent is not negative");
+                Assert(IndentValue(indent.Right) >= 0, "paragraph right indent is not negative");
+                Assert(IndentValue(indent.Hanging) >= 0, "paragraph hanging indent is not negative");
+                Assert(IndentValue(indent.FirstLine) >= 0, "paragraph first-line indent is not negative");
+            }
+        }
+
+        private static void AssertParagraphBoundsInsideMargins(IEnumerable<Paragraph> paragraphs, int contentWidth)
+        {
+            foreach (var paragraph in paragraphs ?? Enumerable.Empty<Paragraph>())
+            {
+                var properties = paragraph.ParagraphProperties;
+                var indent = properties == null ? null : properties.GetFirstChild<Indentation>();
+                if (indent == null)
+                    continue;
+
+                int left = IndentValue(indent.Left);
+                int right = IndentValue(indent.Right);
+                int hanging = LogicalHangingIndent(indent);
+                bool rtl = properties.GetFirstChild<BiDi>() != null;
+                int start = LogicalStartIndent(indent, rtl);
+                int end = LogicalEndIndent(indent, rtl);
+
+                Assert(left + right <= contentWidth, "paragraph left/right indents stay inside section margins");
+                if (hanging > 0)
+                {
+                    Assert(start >= hanging, "list start indent is not smaller than hanging indent");
+                    Assert(start + end <= contentWidth, "list text start stays inside section margins");
+                    Assert(start - hanging + end <= contentWidth, "list marker stays inside section margins");
+                }
+            }
+        }
+
+        private static void AssertFlowFrameIndent(Indentation indent, string label)
+        {
+            Assert(indent != null, label + " has a safe inner frame indent");
+            AssertEqual(120, IndentValue(indent.Left), label + " left frame is 120 twips");
+            AssertEqual(120, IndentValue(indent.Right), label + " right frame is 120 twips");
+            AssertEqual(0, LogicalHangingIndent(indent), label + " has no hanging indent");
+        }
+
+        private static void AssertFlowListTable(Table table, int contentWidth)
+        {
+            Assert(table != null, "flow list table exists");
+            var properties = table.GetFirstChild<TableProperties>();
+            Assert(properties != null, "flow list table has properties");
+            AssertEqual("PdfFlowList", properties.GetFirstChild<TableStyle>().Val.Value, "flow list table is tagged with PdfFlowList style");
+            AssertEqual(TableLayoutValues.Fixed, properties.GetFirstChild<TableLayout>().Type.Value, "flow list table uses fixed layout");
+            int tableWidth = ParseOpenXmlInt(properties.GetFirstChild<TableWidth>().Width);
+            Assert(tableWidth > 0, "flow list table width is positive");
+            AssertEqual(contentWidth - 240, tableWidth, "flow list table stays inside the safe content frame");
+
+            var borders = properties.GetFirstChild<TableBorders>();
+            Assert(borders != null, "flow list table has explicit borders");
+            Assert(borders.ChildElements.OfType<BorderType>().All(b => b.Val != null && b.Val.Value == BorderValues.Nil), "flow list table is borderless");
+
+            var cells = table.Descendants<TableCell>().ToList();
+            AssertEqual(2, cells.Count, "flow list table has marker and text cells");
+            var widths = cells.Select(c => ParseOpenXmlInt(c.GetFirstChild<TableCellProperties>().GetFirstChild<TableCellWidth>().Width)).ToList();
+            Assert(widths.All(w => w > 0), "flow list cell widths are positive");
+            AssertEqual(tableWidth, widths.Sum(), "flow list cell widths fill the table");
+
+            foreach (var paragraph in table.Descendants<Paragraph>())
+            {
+                var indent = paragraph.ParagraphProperties == null ? null : paragraph.ParagraphProperties.GetFirstChild<Indentation>();
+                Assert(indent == null || LogicalHangingIndent(indent) == 0, "flow list cell paragraphs do not use hanging indents");
+                if (indent != null)
+                {
+                    Assert(IndentValue(indent.Left) >= 0, "flow list cell left indent is not negative");
+                    Assert(IndentValue(indent.Right) >= 0, "flow list cell right indent is not negative");
+                }
+            }
+        }
+
+        private static void AssertFlowListCellOrder(Table table, string markerText, string text, bool rtl)
+        {
+            var cells = table.Descendants<TableRow>().First().Elements<TableCell>().ToList();
+            var markerCell = rtl ? cells[1] : cells[0];
+            var textCell = rtl ? cells[0] : cells[1];
+            AssertEqual(markerText, markerCell.InnerText, "flow list marker is in the logical marker cell");
+            Assert(textCell.InnerText.Contains(text), "flow list text is in the logical text cell");
+            var markerWidth = markerCell.GetFirstChild<TableCellProperties>().GetFirstChild<TableCellWidth>();
+            AssertEqual(360, ParseOpenXmlInt(markerWidth.Width), "flow list marker cell uses fixed marker width");
+        }
+
+        private static bool IsListIndentInsideContentFrame(Indentation indent, bool rtl, int contentWidth)
+        {
+            int start = LogicalStartIndent(indent, rtl);
+            int hanging = LogicalHangingIndent(indent);
+            int end = LogicalEndIndent(indent, rtl);
+            int markerOffset = start - hanging;
+            return start >= hanging &&
+                   hanging >= 0 &&
+                   start >= 120 &&
+                   end >= 120 &&
+                   markerOffset >= 120 &&
+                   start + end <= contentWidth &&
+                   markerOffset + end <= contentWidth;
+        }
+
+        private static int LogicalStartIndent(Indentation indent, bool rtl)
+        {
+            return rtl ? IndentValue(indent == null ? null : indent.Right) : IndentValue(indent == null ? null : indent.Left);
+        }
+
+        private static int LogicalEndIndent(Indentation indent, bool rtl)
+        {
+            return rtl ? IndentValue(indent == null ? null : indent.Left) : IndentValue(indent == null ? null : indent.Right);
+        }
+
+        private static int LogicalHangingIndent(Indentation indent)
+        {
+            return IndentValue(indent == null ? null : indent.Hanging);
+        }
+
+        private static int IndentValue(StringValue value)
+        {
+            if (value == null || string.IsNullOrWhiteSpace(value.Value))
+                return 0;
+            return int.Parse(value.Value, System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        private static int ParseOpenXmlInt(StringValue value)
+        {
+            if (value == null || string.IsNullOrWhiteSpace(value.Value))
+                return 0;
+            return int.Parse(value.Value, System.Globalization.CultureInfo.InvariantCulture);
         }
 
         private static Tuple<string, string, List<Tuple<string, string>>> TemporarilyMoveSettingsFiles()

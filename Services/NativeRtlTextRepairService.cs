@@ -22,6 +22,15 @@ namespace PdfToWordConverter.Services
         private static readonly Regex ArabicTokenRegex = new Regex(
             @"[\u0600-\u06FF\u0750-\u077F\u0870-\u08FF\uFB50-\uFEFF]+",
             RegexOptions.Compiled);
+        private static readonly string[] PersianProductiveSuffixes =
+        {
+            "\u067E\u0630\u06CC\u0631\u06CC",
+            "\u06A9\u0646\u0646\u062F\u0647",
+            "\u06AF\u06CC\u0631\u06CC",
+            "\u0633\u0627\u0632\u06CC",
+            "\u0628\u0646\u062F\u06CC",
+            "\u0634\u062F\u0647"
+        };
 
         private readonly NativeTextQualityValidator _quality;
 
@@ -78,6 +87,7 @@ namespace PdfToWordConverter.Services
             string coordinateCandidate = BuildCoordinateCandidate(glyphs);
             if (!string.IsNullOrWhiteSpace(coordinateCandidate))
             {
+                coordinateCandidate = RestorePersianProductiveSuffixZwnj(coordinateCandidate);
                 result.TokensInspected = 1;
                 if (!string.Equals(coordinateCandidate, normalized, StringComparison.Ordinal))
                 {
@@ -97,7 +107,15 @@ namespace PdfToWordConverter.Services
                 return result;
 
             if (!NativeTextQualityValidator.ShouldInspectToken(token))
+            {
+                string zwnjCandidate = RestorePersianProductiveSuffixZwnj(normalized);
+                if (!string.Equals(zwnjCandidate, token, StringComparison.Ordinal))
+                {
+                    result.Text = zwnjCandidate;
+                    result.Changed = true;
+                }
                 return result;
+            }
 
             result.TokensInspected = 1;
             string best = normalized;
@@ -113,6 +131,8 @@ namespace PdfToWordConverter.Services
                     result.WasReversed = true;
                 }
             }
+
+            best = RestorePersianProductiveSuffixZwnj(best);
 
             if (!string.Equals(best, token, StringComparison.Ordinal))
             {
@@ -300,6 +320,65 @@ namespace PdfToWordConverter.Services
 
             string normalized = RtlTextService.NormalizeArabicPresentationForms(token);
             return normalized.Replace("\u0640", "");
+        }
+
+        private static string RestorePersianProductiveSuffixZwnj(string token)
+        {
+            if (string.IsNullOrEmpty(token) ||
+                token.IndexOf('\u200C') >= 0 ||
+                token.Any(char.IsWhiteSpace) ||
+                ContainsLatinLetterOrDigit(token) ||
+                ContainsPashtoSpecificLetter(token))
+                return token ?? "";
+
+            foreach (string suffix in PersianProductiveSuffixes.OrderByDescending(s => s.Length))
+            {
+                if (!token.EndsWith(suffix, StringComparison.Ordinal) || token.Length <= suffix.Length)
+                    continue;
+
+                int suffixStart = token.Length - suffix.Length;
+                if (suffixStart <= 0 || token[suffixStart - 1] == '\u200C')
+                    continue;
+
+                string stem = token.Substring(0, suffixStart);
+                if (stem.Count(IsArabicScriptLetter) < 3)
+                    continue;
+
+                return stem + "\u200C" + suffix;
+            }
+
+            return token;
+        }
+
+        private static bool IsArabicScriptLetter(char c)
+        {
+            return (c >= '\u0600' && c <= '\u06FF') ||
+                   (c >= '\u0750' && c <= '\u077F') ||
+                   (c >= '\u0870' && c <= '\u08FF') ||
+                   (c >= '\uFB50' && c <= '\uFEFF');
+        }
+
+        private static bool ContainsPashtoSpecificLetter(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return false;
+
+            foreach (char c in text)
+            {
+                if (c == '\u067C' || // ټ
+                    c == '\u0681' || // ځ
+                    c == '\u0685' || // څ
+                    c == '\u0689' || // ډ
+                    c == '\u0693' || // ړ
+                    c == '\u0696' || // ږ
+                    c == '\u069A' || // ښ
+                    c == '\u06BC' || // ڼ
+                    c == '\u06CD' || // ۍ
+                    c == '\u06D0')   // ې
+                    return true;
+            }
+
+            return false;
         }
 
         private static string BuildPlainText(NativePdfLayoutResult layout)

@@ -17,16 +17,30 @@ namespace PdfToWordConverter.Services
     {
         private readonly NativeRtlTextRepairService _rtlRepair;
         private readonly NativeTextQualityValidator _quality;
+        private readonly NativeGraphicsExtractionService _graphics;
+        private readonly NativeTableDetectionService _tables;
 
         public NativePdfLayoutExtractionService()
-            : this(new NativeRtlTextRepairService(), new NativeTextQualityValidator())
+            : this(new NativeRtlTextRepairService(), new NativeTextQualityValidator(), new NativeGraphicsExtractionService(), new NativeTableDetectionService())
         {
         }
 
         public NativePdfLayoutExtractionService(NativeRtlTextRepairService rtlRepair, NativeTextQualityValidator quality)
+            : this(rtlRepair, quality, new NativeGraphicsExtractionService(), new NativeTableDetectionService())
+        {
+        }
+
+        public NativePdfLayoutExtractionService(NativeRtlTextRepairService rtlRepair, NativeTextQualityValidator quality, NativeGraphicsExtractionService graphics)
+            : this(rtlRepair, quality, graphics, new NativeTableDetectionService())
+        {
+        }
+
+        public NativePdfLayoutExtractionService(NativeRtlTextRepairService rtlRepair, NativeTextQualityValidator quality, NativeGraphicsExtractionService graphics, NativeTableDetectionService tables)
         {
             _rtlRepair = rtlRepair ?? new NativeRtlTextRepairService();
             _quality = quality ?? new NativeTextQualityValidator();
+            _graphics = graphics ?? new NativeGraphicsExtractionService();
+            _tables = tables ?? new NativeTableDetectionService();
         }
 
         public virtual Task<NativePdfLayoutResult> ExtractAsync(
@@ -60,6 +74,7 @@ namespace PdfToWordConverter.Services
                         }
                     }
 
+                    AddNativeTableDetectionSummary(result);
                     result.RawPlainText = rawPlain.ToString();
                     result.PlainText = plain.ToString();
                     if (!result.HasText)
@@ -113,6 +128,7 @@ namespace PdfToWordConverter.Services
                         }
                     }
 
+                    AddNativeTableDetectionSummary(result);
                     result.RawPlainText = rawPlain.ToString();
                     result.PlainText = plain.ToString();
                     if (!result.HasText)
@@ -158,6 +174,8 @@ namespace PdfToWordConverter.Services
             for (int i = 0; i < blocks.Count; i++)
                 blocks[i].BlockNumber = i + 1;
             model.Blocks = blocks;
+            PopulateGraphics(page, model, result);
+            PopulateNativeTables(model, plan);
             return model;
         }
 
@@ -201,7 +219,7 @@ namespace PdfToWordConverter.Services
                             Width = Math.Max(1, page.Width - 144),
                             Height = 14,
                             FontName = "Arial",
-                            FontSize = 12,
+                            FontSize = 11,
                             IsRightToLeft = rtl
                         }
                     }
@@ -217,7 +235,42 @@ namespace PdfToWordConverter.Services
             model.Blocks = BuildBlocks(lines, plan);
             for (int i = 0; i < model.Blocks.Count; i++)
                 model.Blocks[i].BlockNumber = i + 1;
+            PopulateGraphics(page, model, result);
             return model;
+        }
+
+        private void PopulateGraphics(Page page, PageModel model, NativePdfLayoutResult result)
+        {
+            model.Images = _graphics.ExtractImages(page);
+            model.VectorPaths = _graphics.ExtractVectorPaths(page);
+            if (result != null)
+            {
+                result.Warnings.Add(
+                    "Page " + model.PageNumber +
+                    " NativeImages=" + model.Images.Count +
+                    " NativeVectorPaths=" + model.VectorPaths.Count);
+            }
+        }
+
+        private void PopulateNativeTables(PageModel model, ResolvedConversionPlan plan)
+        {
+            var detection = _tables.DetectAndApply(model);
+            if (detection.AssignedRuns <= 0)
+                return;
+
+            var remainingLines = model.Blocks == null
+                ? new List<TextLineModel>()
+                : model.Blocks
+                    .Where(b => b != null && b.Lines != null)
+                    .SelectMany(b => b.Lines)
+                    .Where(l => l != null && l.Runs != null && l.Runs.Any(r => r != null && !string.IsNullOrWhiteSpace(r.Text)))
+                    .OrderByDescending(l => l.Y + l.Height / 2.0)
+                    .ThenBy(l => l.X)
+                    .ToList();
+
+            model.Blocks = BuildBlocks(remainingLines, plan);
+            for (int i = 0; i < model.Blocks.Count; i++)
+                model.Blocks[i].BlockNumber = i + 1;
         }
 
         private static TextRunModel ToRun(Word word)
@@ -225,6 +278,7 @@ namespace PdfToWordConverter.Services
             PdfRectangle box = word.BoundingBox;
             Letter first = word.Letters == null ? null : word.Letters.FirstOrDefault();
             string text = word.Text ?? "";
+            double pointSize = MedianPositivePointSize(word.Letters);
             return new TextRunModel
             {
                 RawText = text,
@@ -234,10 +288,26 @@ namespace PdfToWordConverter.Services
                 Width = Math.Max(0, box.Width),
                 Height = Math.Max(0, box.Height),
                 FontName = first == null ? "" : first.FontName,
-                FontSize = first == null ? 0 : first.FontSize,
+                FontSize = pointSize,
                 IsRightToLeft = RtlTextService.IsDominantRtl(text),
                 Glyphs = word.Letters == null ? new List<TextGlyphModel>() : word.Letters.Select(ToGlyph).ToList()
             };
+        }
+
+        private static double MedianPositivePointSize(IEnumerable<Letter> letters)
+        {
+            var sizes = (letters ?? Enumerable.Empty<Letter>())
+                .Select(l => l == null ? 0 : l.PointSize)
+                .Where(s => s > 0 && !double.IsNaN(s) && !double.IsInfinity(s))
+                .OrderBy(s => s)
+                .ToList();
+            if (sizes.Count == 0)
+                return 11;
+
+            int mid = sizes.Count / 2;
+            return sizes.Count % 2 == 1
+                ? sizes[mid]
+                : (sizes[mid - 1] + sizes[mid]) / 2.0;
         }
 
         private static TextGlyphModel ToGlyph(Letter letter)
@@ -380,17 +450,100 @@ namespace PdfToWordConverter.Services
         private static void AppendPlainText(StringBuilder sb, PageModel page, bool raw)
         {
             sb.AppendLine("--- Page " + page.PageNumber + " ---");
-            foreach (var block in page.Blocks)
+            foreach (var item in EnumeratePlainTextItems(page))
             {
-                foreach (var line in block.Lines)
+                if (item.Block != null)
                 {
-                    if (raw)
-                        sb.AppendLine(string.Join(" ", line.Runs.Select(r => string.IsNullOrEmpty(r.RawText) ? r.Text : r.RawText)));
-                    else
-                        sb.AppendLine(line.Text);
+                    foreach (var line in item.Block.Lines)
+                    {
+                        if (raw)
+                            sb.AppendLine(string.Join(" ", line.Runs.Select(r => string.IsNullOrEmpty(r.RawText) ? r.Text : r.RawText)));
+                        else
+                            sb.AppendLine(line.Text);
+                    }
+                    sb.AppendLine();
+                    continue;
                 }
+
+                if (item.Table != null)
+                    AppendTablePlainText(sb, item.Table, raw);
                 sb.AppendLine();
             }
+        }
+
+        private static IEnumerable<PlainTextItem> EnumeratePlainTextItems(PageModel page)
+        {
+            if (page == null)
+                yield break;
+
+            var items = new List<PlainTextItem>();
+            if (page.Blocks != null)
+            {
+                items.AddRange(page.Blocks
+                    .Where(b => b != null)
+                    .Select(b => new PlainTextItem
+                    {
+                        Block = b,
+                        Top = b.Y + b.Height,
+                        X = b.X,
+                        SourceOrder = b.BlockNumber
+                    }));
+            }
+            if (page.NativeTables != null)
+            {
+                items.AddRange(page.NativeTables
+                    .Where(t => t != null)
+                    .Select(t => new PlainTextItem
+                    {
+                        Table = t,
+                        Top = t.Y + t.Height,
+                        X = t.X,
+                        SourceOrder = t.SourceOrder
+                    }));
+            }
+
+            foreach (var item in items.OrderByDescending(i => i.Top).ThenBy(i => i.X).ThenBy(i => i.SourceOrder))
+                yield return item;
+        }
+
+        private static void AppendTablePlainText(StringBuilder sb, NativeTableModel table, bool raw)
+        {
+            foreach (var row in table.Rows ?? new List<NativeTableRowModel>())
+            {
+                var cells = (row.Cells ?? new List<NativeTableCellModel>())
+                    .OrderBy(c => c.ColumnNumber)
+                    .Select(c => GetCellPlainText(c, raw));
+                sb.AppendLine(string.Join("\t", cells));
+            }
+        }
+
+        private static string GetCellPlainText(NativeTableCellModel cell, bool raw)
+        {
+            if (cell == null)
+                return "";
+            if (!raw)
+                return cell.Text ?? "";
+            return string.Join(" ", (cell.Runs ?? new List<TextRunModel>())
+                .Where(r => r != null)
+                .Select(r => string.IsNullOrEmpty(r.RawText) ? r.Text : r.RawText)
+                .Where(t => !string.IsNullOrWhiteSpace(t)));
+        }
+
+        private static void AddNativeTableDetectionSummary(NativePdfLayoutResult result)
+        {
+            if (result == null || result.Warnings == null)
+                return;
+            int count = result.Pages == null ? 0 : result.Pages.Sum(p => p.NativeTables == null ? 0 : p.NativeTables.Count);
+            result.Warnings.Add("NativeTablesDetected=" + count);
+        }
+
+        private sealed class PlainTextItem
+        {
+            public TextBlockModel Block { get; set; }
+            public NativeTableModel Table { get; set; }
+            public double Top { get; set; }
+            public double X { get; set; }
+            public int SourceOrder { get; set; }
         }
     }
 }
